@@ -1,0 +1,3 @@
+*.sh text eol=lf
+*.patch text eol=lf
+RiffCapture/Resources/ScoreWeb/alphaTab.min.js -text

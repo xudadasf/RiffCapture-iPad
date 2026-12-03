@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+        html, body, #viewport { width: 100%; height: 100%; margin: 0; }
+        body { background: #f5f2e9; color: #161616; overflow: hidden; }
+        #viewport { position: relative; overflow: hidden; }
+        #line { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 100%; height: 100%; overflow: hidden; }
+        #score { position: absolute; width: 100vw; user-select: none; transform-origin: 0 0; will-change: transform; }
+        #playhead { position: absolute; left: 0; bottom: 4%; width: 3px; height: clamp(4px, 12%, 12px); border-radius: 2px; background: #076dba; pointer-events: none; will-change: transform; }
+        #line.tracking #score, #line.tracking + #playhead { transition: transform 32ms linear; }
+        .at-cursor-bar { background: rgba(0, 110, 220, .12) !important; }
+        .at-cursor-beat { visibility: hidden; }
+        .at-highlight, .at-highlight * { fill: #006edc !important; }
+    </style>
+</head>
+<body>
+    <main id="viewport" aria-label="Guitar Pro 谱面"><div id="line"><div id="score"></div></div><div id="playhead" aria-hidden="true"></div></main>
+    <script src="alphaTab.min.js"></script>
+    <script src="overlay.js"></script>
+    <script src="score-click.js"></script>
+    <script src="score.js"></script>
+</body>
+</html>

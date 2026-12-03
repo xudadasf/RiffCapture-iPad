@@ -1,0 +1,87 @@
+name: RiffCapture
+
+options:
+  bundleIdPrefix: com.riffcapture
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "2"
+    SUPPORTS_MACCATALYST: NO
+
+targets:
+  RiffCapture:
+    type: application
+    platform: iOS
+    sources:
+      - path: RiffCapture
+        excludes:
+          - Resources
+      - path: RiffCapture/Resources/ScoreWeb
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.riffcapture.prototype
+        PRODUCT_NAME: RiffCapture
+        SWIFT_OBJC_BRIDGING_HEADER: RiffCapture/Capture/RCMonitorFIFO.h
+        MARKETING_VERSION: 0.9.6
+        CURRENT_PROJECT_VERSION: 18
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: RiffCapture
+        INFOPLIST_KEY_NSCameraUsageDescription: 使用摄像头录制演奏视频。
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制 USB 声卡输入或用于测试的内置麦克风声音。
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIRequiresFullScreen: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        CODE_SIGN_STYLE: Automatic
+    scheme:
+      testTargets:
+        - RiffCaptureTests
+
+  RiffCaptureTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: RiffCaptureTests
+        excludes:
+          - Fixtures
+      - path: RiffCaptureTests/Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: RiffCapture
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.riffcapture.prototype.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+  RiffCaptureUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: RiffCaptureUITests
+        excludes: [Fixtures]
+    dependencies:
+      - target: RiffCapture
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.riffcapture.prototype.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: RiffCapture
+
+schemes:
+  RiffCaptureTimelineUI:
+    build:
+      targets:
+        RiffCapture: all
+    test:
+      targets:
+        - RiffCaptureUITests

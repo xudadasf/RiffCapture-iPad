@@ -1,0 +1,164 @@
+name: RiffCapture iOS
+
+on:
+  push:
+    branches: [main, "codex/**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Optional exact commit to build
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: riffcapture-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-package:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Verify requested commit
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          if [ -n "$EXPECTED_SHA" ]; then
+            test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          fi
+
+      - name: Select Xcode and generate project
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Test package verification
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          node scripts/test-score-click.cjs
+
+      - name: Prepare iPad mini simulator
+        run: |
+          set -euo pipefail
+          DEVICE_ID="$(python3 - <<'PY'
+          import json
+          import subprocess
+          data = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"], text=True))
+          candidates = [device for runtime, devices in data["devices"].items()
+                        if runtime.endswith("iOS-18-5")
+                        for device in devices if "iPad mini" in device["name"]]
+          if not candidates:
+              raise SystemExit("No available iPad mini simulator for iOS 18.5")
+          print(candidates[0]["udid"])
+          PY
+          )"
+          echo "IPAD_DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEVICE_ID" 2>/dev/null || true
+          python3 -c 'import subprocess,sys; subprocess.run(sys.argv[1:], check=True, timeout=180)' \
+            xcrun simctl bootstatus "$DEVICE_ID" -b
+
+      - name: Build and test on iPad mini
+        run: |
+          mkdir -p TestArtifacts
+          xcodebuild test \
+            -project RiffCapture.xcodeproj -scheme RiffCapture \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=$IPAD_DEVICE_ID" \
+            -derivedDataPath DerivedData \
+            -parallel-testing-enabled NO \
+            -resultBundlePath TestArtifacts/RiffCapture.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Export unit test attachments including the stereo input meter
+        run: xcrun xcresulttool export attachments --path TestArtifacts/RiffCapture.xcresult --output-path TestArtifacts/UnitAttachments
+
+      - name: Capture launch screenshot
+        run: |
+          xcrun simctl install "$IPAD_DEVICE_ID" DerivedData/Build/Products/Debug-iphonesimulator/RiffCapture.app
+          xcrun simctl terminate "$IPAD_DEVICE_ID" com.riffcapture.prototype 2>/dev/null || true
+          xcrun simctl privacy "$IPAD_DEVICE_ID" grant all com.riffcapture.prototype
+          xcrun simctl launch "$IPAD_DEVICE_ID" com.riffcapture.prototype
+          sleep 3
+          xcrun simctl io "$IPAD_DEVICE_ID" screenshot TestArtifacts/iPad-mini.png
+
+      - name: Exercise the timeline editor and verify its saved export
+        run: bash scripts/test-timeline-ui.sh "$IPAD_DEVICE_ID"
+
+      - name: Export timeline editor screenshots
+        if: always() && hashFiles('TestArtifacts/TimelineUI.xcresult/Info.plist') != ''
+        run: xcrun xcresulttool export attachments --path TestArtifacts/TimelineUI.xcresult --output-path TestArtifacts/TimelineScreenshots
+
+      - name: Build unsigned arm64 device app
+        if: github.event_name != 'pull_request'
+        run: |
+          xcodebuild build \
+            -project RiffCapture.xcodeproj -scheme RiffCapture \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DeviceBuild" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+
+      - name: Package IPA and record build provenance
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DeviceBuild/Build/Products/Release-iphoneos/RiffCapture.app"
+          test "$(lipo -archs "$APP/RiffCapture")" = "arm64"
+          test ! -e "$APP/embedded.mobileprovision"
+          mkdir -p "$RUNNER_TEMP/package/Payload" output
+          ditto "$APP" "$RUNNER_TEMP/package/Payload/RiffCapture.app"
+          (cd "$RUNNER_TEMP/package" && zip -qry "$GITHUB_WORKSPACE/output/RiffCapture-unsigned-arm64.ipa" Payload)
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import plistlib
+          import subprocess
+          import zipfile
+
+          ipa = Path("output/RiffCapture-unsigned-arm64.ipa")
+          with zipfile.ZipFile(ipa) as archive:
+              info = plistlib.loads(archive.read("Payload/RiffCapture.app/Info.plist"))
+          metadata = {
+              "head_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "html_url": f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
+              "ipa_file": ipa.name,
+              "sha256": hashlib.sha256(ipa.read_bytes()).hexdigest(),
+              "version": info["CFBundleShortVersionString"],
+              "build": info["CFBundleVersion"],
+              "bundle_id": info["CFBundleIdentifier"],
+          }
+          Path("output/build-info.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+          PY
+          python3 scripts/verify-ipa.py output/RiffCapture-unsigned-arm64.ipa --ref HEAD
+
+      - name: Upload unsigned IPA and manifest
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiffCapture-unsigned-arm64
+          path: |
+            output/RiffCapture-unsigned-arm64.ipa
+            output/build-info.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload simulator test results and screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiffCapture-iPad-validation
+          path: TestArtifacts/
+          if-no-files-found: warn
+          retention-days: 30

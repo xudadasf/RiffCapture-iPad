@@ -1,0 +1,39 @@
+# RiffCapture for iPad
+
+RiffCapture 用 iPad 相机录演奏视频，同时保留 USB 声卡的原始音轨。它支持 Guitar Pro 滚动跟谱、伴奏、节拍器、录后剪辑和 MP4 导出。工程面向横屏 iPad，最低支持 iPadOS 17，在 iPad mini 上测试。
+
+## 录制与剪辑
+
+- 在「音源」选择 USB 声卡或内置麦克风。USB 模式会等待实际输入路由和首批音频帧，电平表分别显示左右声道。使用 UCA222 时，软件返听可搭配声卡的 MONITOR OFF。使用声卡自身的直听时，在 App 里选「硬件直听」。
+- 导入 Guitar Pro 谱后，节拍器跟随演奏顺序、反复、变速与变拍。「预备拍」开启时总是先数完整一小节。例如 4/4 谱以一拍弱起，先数四拍，再按谱进入弱起。未选谱时可以手设速度和拍号。
+- 在时间线上可以分离音画、分割、拖动、修剪和对齐片段。录制时使用的谱会随素材保存。编辑时放大预览可调整谱条位置、显示的小节数、白底与音符文字的透明度。导出编辑版会保留原片。
+
+## 构建与验证
+
+仓库附带 XcodeGen 工程描述。GitHub Actions 使用 macOS 15 和 Xcode 16.4，在 iPad mini 模拟器上运行 Swift 测试、时间线界面测试和导出检查。要在 Mac 上打开工程，可运行下面三条命令。
+
+```sh
+brew install xcodegen
+xcodegen generate
+open RiffCapture.xcodeproj
+```
+
+Windows、macOS 和 Linux 均可运行下列两项检查。第一项覆盖安装包校验和诊断解析，第二项使用随 App 分发的音色库实际渲染节拍，检查弱起、反复、变速与变拍。
+
+```sh
+python -B -m unittest discover -s scripts -p 'test_*.py'
+node scripts/test-score-click.cjs
+```
+
+成功的主分支构建提供未签名的 arm64 IPA 和 `build-info.json`，其中记录源码提交、版本和 SHA-256。安装到真机需要在本地使用自己的 Apple 开发签名。 [构建与测试记录](https://github.com/xudadasf/RiffCapture-iPad/actions/workflows/ios.yml)
+
+## 工程入口
+
+| 目录 | 内容 |
+| --- | --- |
+| `RiffCapture/Capture/` | 音视频采集、软件返听、录制时钟和文件写入 |
+| `RiffCapture/UI/` | 录制、诊断、时间线和谱面设置界面 |
+| `RiffCapture/Resources/ScoreWeb/` | 离线谱面渲染、节拍生成、字体与音色库 |
+| `RiffCaptureTests/` 和 `RiffCaptureUITests/` | 回归测试、短测试谱与合成媒体夹具 |
+
+alphaTab、Bravura 和 Sonivox 的出处和分发许可见[第三方组件说明](RiffCapture/Resources/ScoreWeb/NOTICE.txt)。

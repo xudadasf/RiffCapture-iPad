@@ -1,0 +1,18 @@
+This app includes a modified build of alphaTab 1.8.4 under MPL-2.0.
+The library copyright notices are retained in alphaTab.min.js and
+ALPHATAB-LICENSE.txt. The bundled MIT and BSD components are listed in
+INTEGRATED-LICENSES.txt with their license terms.
+
+The corresponding source consists of the upstream TypeScript at
+https://github.com/CoderLine/alphaTab/tree/022a45c8e42370f9e12e68949d11eada370da83d
+and the RiffCapture source changes and reproduction instructions at
+https://github.com/xudadasf/RiffCapture-iPad/tree/main/third_party/alphaTab
+The changes to the alphaTab files are also licensed under MPL-2.0.
+
+Bravura, including its reserved font name, is © Steinberg Media
+Technologies GmbH. The distributed fonts embed a 2020 notice and the
+SIL Open Font License 1.1. See also font/LICENSE.txt.
+
+The Sonivox sound font is © 2004–2006 Sonic Network Inc. See the
+upstream notice in soundfont/LICENSE.txt and the complete Apache
+License, Version 2.0 in soundfont/Apache-2.0.txt.

@@ -1,0 +1,87 @@
+--- a/packages/alphatab/src/platform/javascript/AlphaSynthWebAudioOutputBase.ts
++++ b/packages/alphatab/src/platform/javascript/AlphaSynthWebAudioOutputBase.ts
+@@ -129,6 +129,7 @@
+     protected context: AudioContext | null = null;
+     protected buffer: AudioBuffer | null = null;
+     protected source: AudioBufferSourceNode | null = null;
++    public declare riffloopDestination?: AudioNode;
+
+     private _resumeHandler?: () => void;
+
+@@ -217,7 +218,13 @@
+
+     public pause(): void {
+         if (this.source) {
+-            this.source.stop(0);
++            try {
++                this.source.stop(0);
++            } catch (error) {
++                if ((error as { name: string }).name !== 'InvalidStateError') {
++                    throw error;
++                }
++            }
+             this.source.disconnect();
+         }
+         this.source = null;
+--- a/packages/alphatab/src/platform/javascript/AlphaSynthScriptProcessorOutput.ts
++++ b/packages/alphatab/src/platform/javascript/AlphaSynthScriptProcessorOutput.ts
+@@ -36,7 +36,7 @@
+         this.source.loop = true;
+         this.source.connect(this._audioNode, 0, 0);
+         this.source.start(0);
+-        this._audioNode.connect(ctx.destination, 0, 0);
++        this._audioNode.connect(this.riffloopDestination || ctx.destination, 0, 0);
+     }
+
+     public override pause(): void {
+--- a/packages/alphatab/src/platform/javascript/AlphaSynthAudioWorkletOutput.ts
++++ b/packages/alphatab/src/platform/javascript/AlphaSynthAudioWorkletOutput.ts
+@@ -220,6 +220,7 @@
+     public override play(): void {
+         super.play();
+         const ctx = this.context!;
++        const source = this.source;
+
+         // clear any pending events buffered from previous playback rounds
+         // we just want the events which come in after the play call until the worklet is created
+@@ -230,6 +231,9 @@
+         // create a script processor node which will replace the silence with the generated audio
+         BrowserUiFacade.createAlphaSynthAudioWorklet(ctx, this._settings).then(
+             () => {
++                if (this.source !== source) {
++                    return;
++                }
+                 this._worklet = new AudioWorkletNode(ctx!, 'alphatab', {
+                     numberOfOutputs: 1,
+                     outputChannelCount: [2],
+@@ -242,7 +246,7 @@
+                 this._worklet.port.start();
+                 this.source!.connect(this._worklet);
+                 this.source!.start(0);
+-                this._worklet.connect(ctx!.destination);
++                this._worklet.connect(this.riffloopDestination || ctx!.destination);
+
+                 const pending = this._pendingEvents;
+                 if (pending) {
+--- a/packages/alphatab/src/AlphaTabApiBase.ts
++++ b/packages/alphatab/src/AlphaTabApiBase.ts
+@@ -3185,6 +3185,8 @@
+      * ```
+      */
+     public clearPlaybackRangeHighlight() {
++        this._selectionStart = undefined;
++        this._selectionEnd = undefined;
+         this._cursorSelectRange(undefined, undefined);
+     }
+
+@@ -3254,6 +3256,10 @@
+         }
+         if (!endBeat.bounds) {
+             endBeat.bounds = cache.findBeat(endBeat.beat) ?? undefined;
++        }
++        if (!startBeat.bounds || !endBeat.bounds) {
++            (this.playbackRangeHighlightChanged as EventEmitterOfT<PlaybackHighlightChangeEventArgs>).trigger({});
++            return;
+         }
+
+         const startTick: number = this._tickCache?.getBeatStart(startBeat.beat) ?? startBeat.beat.absolutePlaybackStart;
