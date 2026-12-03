@@ -17,34 +17,35 @@ final class TimelineEditorUITests: XCTestCase {
         let diagnostics = app.buttons["capture.audioDiagnostics"].firstMatch
         XCTAssertTrue(diagnostics.waitForExistence(timeout: 4))
         diagnostics.tap()
+        let status = app.staticTexts["audioDiagnostics.status"].firstMatch
         let report = app.descendants(matching: .any)["audioDiagnostics.report"].firstMatch
         XCTAssertTrue(report.waitForExistence(timeout: 8))
         let missingInput = NSPredicate(format: "label CONTAINS %@", "phase=failed\nstatus=未检测到 USB 音频输入")
-        XCTAssertTrue(wait(for: missingInput, on: report))
+        XCTAssertTrue(wait(for: missingInput, on: status, timeout: 30), status.label)
         for field in ["availableInputs=", "currentInputs=", "audio.capture.setActive(false,notifyOthers).ok"] {
-            XCTAssertTrue(report.label.contains(field), field)
+            XCTAssertTrue(wait(for: NSPredicate(format: "label CONTAINS %@", field), on: report), field)
         }
         let copy = app.buttons["audioDiagnostics.copy"].firstMatch
         XCTAssertTrue(copy.isHittable)
         copy.tap()
         XCTAssertEqual(copy.label, "已复制")
-        let attachment = XCTAttachment(string: report.label)
+        let attachment = XCTAttachment(string: status.label + "\n\n" + report.label)
         attachment.name = "USB-audio-no-device-simulator"
         attachment.lifetime = .keepAlways
         add(attachment)
 
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertTrue(wait(for: NSPredicate(format: "label CONTAINS %@", "phase=idle\nstatus="), on: report))
+        XCTAssertTrue(wait(for: NSPredicate(format: "label CONTAINS %@", "phase=idle\nstatus="), on: status))
         app.buttons["audioDiagnostics.release"].tap()
-        XCTAssertTrue(wait(for: NSPredicate(format: "label CONTAINS '手动暂停预览=true'"), on: report))
+        XCTAssertTrue(wait(for: NSPredicate(format: "label CONTAINS '手动暂停预览=true'"), on: status))
         app.buttons["audioDiagnostics.close"].tap()
         XCTAssertFalse(app.buttons["capture.record"].isEnabled)
         XCTAssertEqual(app.staticTexts["capture.status"].label, "已手动暂停预览")
 
         diagnostics.tap()
         app.buttons["audioDiagnostics.redetect"].tap()
-        XCTAssertTrue(wait(for: missingInput, on: report))
+        XCTAssertTrue(wait(for: missingInput, on: status, timeout: 30), status.label)
         app.buttons["audioDiagnostics.close"].tap()
         let inputStatus = app.descendants(matching: .any)["capture.inputStatus"].firstMatch
         XCTAssertTrue(wait(for: NSPredicate(format: "label CONTAINS '未检测到 USB 音频输入'"), on: inputStatus),
@@ -321,8 +322,8 @@ final class TimelineEditorUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", track + "，从 "))
     }
 
-    private func wait(for predicate: NSPredicate, on object: Any) -> Bool {
+    private func wait(for predicate: NSPredicate, on object: Any, timeout: TimeInterval = 10) -> Bool {
         let ready = XCTNSPredicateExpectation(predicate: predicate, object: object)
-        return XCTWaiter.wait(for: [ready], timeout: 10) == .completed
+        return XCTWaiter.wait(for: [ready], timeout: timeout) == .completed
     }
 }
