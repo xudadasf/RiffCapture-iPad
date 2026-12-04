@@ -93,6 +93,56 @@ final class TimelineEditorUITests: XCTestCase {
     }
 
     @MainActor
+    func testReviewPlaybackReturnsToDecisionAndDiscardRequiresConfirmation() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launch()
+        let review = app.buttons["review.play"]
+        XCTAssertTrue(review.waitForExistence(timeout: 15))
+        review.tap()
+        let transport = app.buttons["playback.transport"]
+        let close = app.buttons["playback.close"]
+        XCTAssertTrue(transport.waitForExistence(timeout: 8))
+        XCTAssertTrue(close.isHittable)
+        XCTAssertFalse(transport.frame.intersects(close.frame))
+        close.tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        app.buttons["review.discard"].tap()
+        XCTAssertTrue(app.alerts.buttons["确认放弃"].isHittable)
+        app.alerts.buttons["继续保留"].tap()
+        app.buttons["review.save"].tap()
+        XCTAssertTrue(wait(for: NSPredicate(format: "exists == false"), on: review))
+    }
+
+    @MainActor
+    func testSelectedTrackOpensItsOwnVolumeSlider() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launch()
+        try openEditor(app)
+        let backing = clips("伴奏", in: app).firstMatch
+        XCTAssertTrue(backing.waitForExistence(timeout: 8))
+        backing.tap()
+        app.buttons["timeline.volume"].tap()
+        let volume = app.sliders["伴奏音量"]
+        XCTAssertTrue(volume.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.sliders["演奏音量"].exists)
+        let originalVolume = try XCTUnwrap(volume.value as? String)
+        volume.adjust(toNormalizedSliderPosition: 0.25)
+        let changedVolume = try XCTUnwrap(volume.value as? String)
+        XCTAssertNotEqual(changedVolume, originalVolume)
+        clips("演奏", in: app).firstMatch.tap()
+        let input = app.sliders["演奏音量"]
+        XCTAssertTrue(input.waitForExistence(timeout: 4))
+        input.adjust(toNormalizedSliderPosition: 0.4)
+        backing.tap()
+        XCTAssertTrue(volume.waitForExistence(timeout: 4))
+        XCTAssertEqual(volume.value as? String, changedVolume)
+    }
+
+    @MainActor
     func testSeparateSplitDragSaveAndRestore() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -103,7 +153,7 @@ final class TimelineEditorUITests: XCTestCase {
         let audioTab = app.buttons["editor.audio.tab"]
         let scoreTab = app.buttons["editor.score.tab"]
         let clipTab = app.buttons["editor.clip.tab"]
-        let gain = app.sliders["吉他原始音轨音量"]
+        let gain = app.sliders["演奏音量"]
         XCTAssertTrue(audioTab.waitForExistence(timeout: 4))
         XCTAssertFalse(gain.exists)
         audioTab.tap()
@@ -172,7 +222,7 @@ final class TimelineEditorUITests: XCTestCase {
         let savedFrame = strip.frame
 
         let video = clips("画面", in: app)
-        let guitar = clips("吉他原始音轨", in: app)
+        let guitar = clips("演奏", in: app)
         let backing = clips("伴奏", in: app)
         XCTAssertEqual(video.count, 1)
         XCTAssertEqual(guitar.count, 1)
@@ -285,7 +335,7 @@ final class TimelineEditorUITests: XCTestCase {
         XCTAssertEqual(visibleBars.label, "2")
         clipTab.tap()
         XCTAssertEqual(Set(clips("画面", in: app).allElementsBoundByIndex.map(\.label)), labels)
-        XCTAssertEqual(clips("吉他原始音轨", in: app).count, 1)
+        XCTAssertEqual(clips("演奏", in: app).count, 1)
         XCTAssertEqual(clips("伴奏", in: app).count, 1)
     }
 

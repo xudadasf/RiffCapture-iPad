@@ -4,6 +4,40 @@ enum RecordingMetronome {
     static let tempoRange = 30...300
     static let sampleRate = 48_000.0
 
+    // The monitor's click is scheduled at T0. Preserve that source separately from the recorded input.
+    static func saveTrack(in directory: URL, seconds: Double, plan: RecordingPlaybackPlan, scoreClick: AVAudioFile?) throws {
+        let destination = directory.appendingPathComponent("metronome.caf")
+        let temporary = directory.appendingPathComponent(".metronome-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let buffer: AVAudioPCMBuffer
+        if let scoreClick {
+            guard let scratch = AVAudioPCMBuffer(pcmFormat: scoreClick.processingFormat, frameCapacity: 8192) else {
+                throw CaptureError.message("无法分配节拍音轨缓冲。")
+            }
+            buffer = scratch
+        } else {
+            buffer = try makeBar(boundaries: plan.countInBoundaries)
+        }
+        var remaining = AVAudioFramePosition((seconds * buffer.format.sampleRate).rounded(.up))
+        if let scoreClick { remaining = min(remaining, scoreClick.length) }
+        guard remaining > 0 else { throw CaptureError.message("节拍音轨时长无效。") }
+        do {
+            let target = try AVAudioFile(forWriting: temporary, settings: buffer.format.settings)
+            while remaining > 0 {
+                let count = AVAudioFrameCount(min(remaining, AVAudioFramePosition(buffer.frameCapacity)))
+                if let scoreClick {
+                    try scoreClick.read(into: buffer, frameCount: count)
+                    guard buffer.frameLength == count else { throw CaptureError.message("谱子节拍文件不完整。") }
+                } else {
+                    buffer.frameLength = count
+                }
+                try target.write(from: buffer)
+                remaining -= AVAudioFramePosition(count)
+            }
+        }
+        try FileManager.default.moveItem(at: temporary, to: destination)
+    }
+
     static func makeBar(bpm: Int) throws -> AVAudioPCMBuffer {
         guard tempoRange.contains(bpm) else {
             throw CaptureError.message("节拍器速度需在 30 至 300 BPM 之间。")

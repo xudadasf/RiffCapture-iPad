@@ -1,7 +1,9 @@
 import Foundation
 
 enum RecordingTrack: String, Codable, CaseIterable {
-    case video, guitar, backing
+    case video, guitar, backing, metronome
+
+    var linksToPictureOrInput: Bool { self == .video || self == .guitar }
 }
 
 enum RecordingEdge {
@@ -28,13 +30,17 @@ struct RecordingTimeline: Codable, Equatable {
     var duration: Double { clips.map(\.end).max() ?? 0 }
 
     static func initial(selection: ClosedRange<Double>, hasAudio: Bool, hasBacking: Bool,
-                        sourceDuration: Double? = nil) -> Self {
-        let link = hasAudio ? UUID() : nil
+                        sourceDuration: Double? = nil, hasVideo: Bool = true, hasMetronome: Bool = false) -> Self {
+        let link = hasAudio && hasVideo ? UUID() : nil
         let length = selection.upperBound - selection.lowerBound
-        let tracks: [RecordingTrack] = [.video] + (hasAudio ? [.guitar] : []) + (hasBacking ? [.backing] : [])
+        var tracks = [RecordingTrack]()
+        if hasVideo { tracks.append(.video) }
+        if hasAudio { tracks.append(.guitar) }
+        if hasBacking { tracks.append(.backing) }
+        if hasMetronome { tracks.append(.metronome) }
         let clips = tracks.map { track in
             RecordingClip(track: track, sourceStart: selection.lowerBound, start: 0, duration: length,
-                          linkID: track == .backing ? nil : link)
+                          linkID: track.linksToPictureOrInput ? link : nil)
         }
         return Self(clips: clips, sourceDuration: sourceDuration ?? selection.upperBound)
     }
@@ -58,7 +64,7 @@ struct RecordingTimeline: Codable, Equatable {
                 guard clip.start >= previousEnd - Self.tolerance else {
                     throw CaptureError.message("同一轨道的片段不能重叠。")
                 }
-                if let link = clip.linkID, track == .backing || !links.insert(link).inserted {
+                if let link = clip.linkID, !track.linksToPictureOrInput || !links.insert(link).inserted {
                     throw CaptureError.message("片段联动关系无效。")
                 }
                 previousEnd = clip.end
@@ -81,7 +87,7 @@ struct RecordingTimeline: Codable, Equatable {
     // Pair only the same section of the captured picture and original input. Their
     // timeline positions may differ after the user adjusts synchronization.
     func canPair(_ first: RecordingClip, with second: RecordingClip) -> Bool {
-        first.track != second.track && first.track != .backing && second.track != .backing
+        first.track != second.track && first.track.linksToPictureOrInput && second.track.linksToPictureOrInput
             && abs(first.sourceStart - second.sourceStart) <= Self.tolerance
             && abs(first.duration - second.duration) <= Self.tolerance
     }
@@ -331,7 +337,9 @@ extension RecordingTimeline {
             return kept.duration >= 1.0 / 60_000 ? kept : nil
         }
         // A baked-in mix can follow only one audio edit. Prefer surviving input cuts, then backing cuts.
-        let mixedTrack: RecordingTrack? = hasAudio ? (available.contains { $0.track == .guitar } ? .guitar : .backing) : nil
+        let mixedTrack: RecordingTrack? = hasAudio ? [RecordingTrack.guitar, .backing, .metronome].first { kind in
+            available.contains { $0.track == kind }
+        } : nil
         let videoLinks = Set(available.filter { $0.track == .video }.compactMap(\.linkID))
         let audioLinks = Set(available.filter { $0.track == mixedTrack }.compactMap(\.linkID))
         let survivingLinks = videoLinks.intersection(audioLinks)

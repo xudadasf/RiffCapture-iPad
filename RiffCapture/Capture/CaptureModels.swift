@@ -12,9 +12,15 @@ enum CaptureAudioSource: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum RecordingMode: String, Codable {
+    case video, audioOnly
+
+    var outputFilename: String { self == .video ? "recording.mp4" : "recording.m4a" }
+}
+
 struct CapturedTake {
     let directory: URL
-    let videoURL: URL
+    let videoURL: URL?
     let audioURL: URL
     let outputURL: URL
     let duration: Double
@@ -23,19 +29,22 @@ struct CapturedTake {
     let audioOffsetSeconds: Double
     let warning: String?
     var playback: RecordedPlayback? = nil
+    var mode: RecordingMode = .video
 }
 
 struct RecordedPlayback: Codable, Equatable {
     let backingFilename: String?
     let backingDisplayName: String?
     let backingSourceStartSeconds: Double
-    let backingOffsetSeconds: Double
+    var backingOffsetSeconds: Double
     let countInBars: Int
     let bpm: Double
     let beatsPerBar: Int
     let beatUnit: Int
     // Score time at video frame zero, measured on the capture clock after the count-in.
     var scoreStartSeconds: Double? = nil
+    var metronomeFilename: String? = nil
+    var metronomeOffsetSeconds: Double? = nil
 }
 
 enum CaptureError: LocalizedError {
@@ -71,14 +80,15 @@ struct AudioAlignment {
 }
 
 enum TakeExporter {
-    static func export(directory: URL, audioOffsetSeconds: Double, playback: RecordedPlayback? = nil) async throws -> Double {
-        let output = directory.appendingPathComponent("recording.mp4")
+    static func export(directory: URL, audioOffsetSeconds: Double, playback: RecordedPlayback? = nil,
+                       mode: RecordingMode = .video) async throws -> Double {
+        let output = directory.appendingPathComponent(mode.outputFilename)
         guard !FileManager.default.fileExists(atPath: output.path) else {
             throw CaptureError.message("录制成品已经存在，不能覆盖原片。")
         }
         let prepared = try await RecordingComposer.raw(directory: directory, audioOffsetSeconds: audioOffsetSeconds,
-                                                       playback: playback, edit: .initial(playback: playback))
-        let temporary = try await render(prepared, in: directory)
+                                                       playback: playback, edit: .initial(playback: playback), mode: mode)
+        let temporary = try await render(prepared, in: directory, mode: mode)
         defer { try? FileManager.default.removeItem(at: temporary) }
         try Task.checkCancellation()
         try FileManager.default.moveItem(at: temporary, to: output)
@@ -99,22 +109,23 @@ enum TakeExporter {
 
     static func composition(directory: URL, audioOffsetSeconds: Double?, playback: RecordedPlayback?,
                             edit: RecordingEdit, previewLayout: ScoreOverlayPreviewLayout? = nil,
-                            importedDirectory: URL? = nil) async throws -> RecordingComposition {
+                            importedDirectory: URL? = nil, mode: RecordingMode = .video) async throws -> RecordingComposition {
         if let audioOffsetSeconds {
             return try await RecordingComposer.raw(directory: directory, audioOffsetSeconds: audioOffsetSeconds,
                                                     playback: playback, edit: edit, previewLayout: previewLayout,
-                                                    importedDirectory: importedDirectory)
+                                                    importedDirectory: importedDirectory, mode: mode)
         }
-        return try await RecordingComposer.rendered(source: directory.appendingPathComponent("recording.mp4"),
+        return try await RecordingComposer.rendered(source: directory.appendingPathComponent(mode.outputFilename),
                                                     edit: edit, playback: playback, previewLayout: previewLayout,
-                                                    importedDirectory: importedDirectory)
+                                                    importedDirectory: importedDirectory, mode: mode)
     }
 
     static func saveEdit(directory: URL, audioOffsetSeconds: Double?, playback: RecordedPlayback?,
-                         edit: RecordingEdit, importedDirectory: URL? = nil) async throws {
+                         edit: RecordingEdit, importedDirectory: URL? = nil, mode: RecordingMode = .video) async throws {
         let files = FileManager.default
         let staged = directory.appendingPathComponent(".edit-\(UUID().uuidString)", isDirectory: true)
         let destination = RecordingEdit.outputDirectory(in: directory)
+        let editedFilename = mode == .audioOnly ? "edited.m4a" : "edited.mp4"
         try files.createDirectory(at: staged, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: staged) }
         var stagedScore: URL?
@@ -123,10 +134,10 @@ enum TakeExporter {
             stagedScore = try RecordingScoreOverlay.snapshot(source: source, in: staged)
         }
         let prepared = try await composition(directory: directory, audioOffsetSeconds: audioOffsetSeconds,
-                                             playback: playback, edit: edit, importedDirectory: stagedScore)
-        let temporary = try await render(prepared, in: directory)
+                                             playback: playback, edit: edit, importedDirectory: stagedScore, mode: mode)
+        let temporary = try await render(prepared, in: directory, mode: mode)
         defer { try? files.removeItem(at: temporary) }
-        try files.moveItem(at: temporary, to: staged.appendingPathComponent("edited.mp4"))
+        try files.moveItem(at: temporary, to: staged.appendingPathComponent(editedFilename))
         try JSONEncoder().encode(edit).write(to: staged.appendingPathComponent("edit.json"))
 
         try Task.checkCancellation()
@@ -134,7 +145,7 @@ enum TakeExporter {
             let values = try destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             let names = Set(try files.contentsOfDirectory(atPath: destination.path))
             guard values.isDirectory == true, values.isSymbolicLink != true,
-                  names.subtracting([RecordingScoreOverlay.folder]) == ["edit.json", "edited.mp4"] else {
+                  names.subtracting([RecordingScoreOverlay.folder]) == ["edit.json", editedFilename] else {
                 throw CaptureError.message("编辑目录包含其他文件，无法替换。")
             }
             if names.contains(RecordingScoreOverlay.folder) {
@@ -152,7 +163,7 @@ enum TakeExporter {
                 }
             }
             try requireRegularFileIfPresent(destination.appendingPathComponent("edit.json"))
-            try requireRegularFileIfPresent(destination.appendingPathComponent("edited.mp4"))
+            try requireRegularFileIfPresent(destination.appendingPathComponent(editedFilename))
             // Publish video and settings as one APFS directory swap. The defer then clears the old pair.
             guard renamex_np(staged.path, destination.path, UInt32(RENAME_SWAP)) == 0 else {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
@@ -162,14 +173,17 @@ enum TakeExporter {
         }
     }
 
-    private static func render(_ prepared: RecordingComposition, in directory: URL) async throws -> URL {
+    private static func render(_ prepared: RecordingComposition, in directory: URL,
+                               mode: RecordingMode = .video) async throws -> URL {
         try Task.checkCancellation()
-        guard let exporter = AVAssetExportSession(asset: prepared.asset, presetName: AVAssetExportPresetHighestQuality) else {
-            throw CaptureError.message("当前设备不能导出 MP4。原文件已保留。")
+        let preset = mode == .audioOnly ? AVAssetExportPresetAppleM4A : AVAssetExportPresetHighestQuality
+        guard let exporter = AVAssetExportSession(asset: prepared.asset, presetName: preset) else {
+            throw CaptureError.message("当前设备不能导出此媒体格式。原文件已保留。")
         }
-        let temporary = directory.appendingPathComponent(".export-\(UUID().uuidString).mp4")
+        let temporary = directory.appendingPathComponent(".export-\(UUID().uuidString)")
+            .appendingPathExtension(mode == .audioOnly ? "m4a" : "mp4")
         exporter.outputURL = temporary
-        exporter.outputFileType = .mp4
+        exporter.outputFileType = mode == .audioOnly ? .m4a : .mp4
         exporter.audioMix = prepared.audioMix
         exporter.videoComposition = prepared.videoComposition
         exporter.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: prepared.duration, preferredTimescale: 60_000))

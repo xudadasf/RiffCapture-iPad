@@ -7,7 +7,12 @@ struct RecordingTimelineView: View {
     let inputTrackName: String
     let sourceVideoURL: URL?
     let showsClipActions: Bool
+    let showsAudioControls: Bool
+    let audioTrack: RecordingTrack
+    let selectAudio: (RecordingTrack) -> Void
+    let showVolume: (RecordingTrack) -> Void
     let seek: (Double) -> Void
+    let scrub: (Double) -> Void
     let apply: (RecordingTimeline) -> Void
     let report: (String) -> Void
 
@@ -169,7 +174,7 @@ struct RecordingTimelineView: View {
                 if !discardRulerDrag, pinchOrigin == nil, abs(value.translation.width) < 3 {
                     seek(min(timeline.duration, max(0, origin + Double(value.location.x / width) * span)))
                 } else if !discardRulerDrag, pinchOrigin == nil {
-                    scrub(to: value, width: width)
+                    scrub(to: value, width: width, finished: true)
                 }
                 panOrigin = nil
                 discardRulerDrag = false
@@ -194,10 +199,11 @@ struct RecordingTimelineView: View {
             .onEnded { _ in pinchOrigin = nil }
     }
 
-    private func scrub(to value: DragGesture.Value, width: CGFloat) {
+    private func scrub(to value: DragGesture.Value, width: CGFloat, finished: Bool = false) {
         let anchor = panOrigin ?? playhead
         panOrigin = anchor
-        seek(min(timeline.duration, max(0, anchor - Double(value.translation.width / width) * span)))
+        let time = min(timeline.duration, max(0, anchor - Double(value.translation.width / width) * span))
+        if finished { seek(time) } else { scrub(time) }
     }
 
     private func lane(_ track: RecordingTrack, width: CGFloat) -> some View {
@@ -226,7 +232,7 @@ struct RecordingTimelineView: View {
                         .accessibilityIdentifier("timeline.clip.\(clip.id.uuidString)")
                         .accessibilityLabel("\(title(of: track))，从 \(Self.time(visible.start)) 到 \(Self.time(visible.end))")
                         .accessibilityAction {
-                            if showsClipActions { selectedID = clip.id } else { seek(clip.start) }
+                            select(clip)
                         }
                 }
             }
@@ -294,7 +300,6 @@ struct RecordingTimelineView: View {
                     unselectedTouch = edge == nil && selectedID != clip.id ? value.time : nil
                     dragging = clip.id
                     gesturePlayhead = playhead
-                    if !discardClipDrag { seek(playhead) }
                 }
                 guard !discardClipDrag, pinchOrigin == nil else { return }
                 if abs(value.translation.width) >= 3 {
@@ -305,6 +310,7 @@ struct RecordingTimelineView: View {
                         scrub(to: value, width: width)
                     } else {
                         unselectedTouch = nil
+                        if draft == nil { seek(gesturePlayhead) }
                         selectedID = clip.id
                         update(value.translation.width)
                     }
@@ -321,15 +327,20 @@ struct RecordingTimelineView: View {
                 }
                 guard !discardClipDrag, pinchOrigin == nil, dragging == clip.id else { return }
                 if panOrigin != nil || (!showsClipActions && abs(value.translation.width) >= 3) {
-                    scrub(to: value, width: width)
+                    scrub(to: value, width: width, finished: true)
                 } else if abs(value.translation.width) >= 3 {
                     update(value.translation.width, committing: true)
                 } else {
-                    if showsClipActions { selectedID = clip.id }
+                    select(clip)
                     if edge != nil { seek(initial) }
-                    else if !showsClipActions { seek(origin + Double(value.location.x / width) * span) }
+                    else if !showsClipActions && !showsAudioControls { seek(origin + Double(value.location.x / width) * span) }
                 }
             }
+    }
+
+    private func select(_ clip: RecordingClip) {
+        selectedID = clip.id
+        if clip.track != .video { selectAudio(clip.track) }
     }
 
     private func clipBody(_ clip: RecordingClip, width: CGFloat) -> some View {
@@ -344,7 +355,7 @@ struct RecordingTimelineView: View {
                 }
             }
             .overlay {
-                let active = showsClipActions && selected?.id == clip.id
+                let active = (showsClipActions && selected?.id == clip.id) || (showsAudioControls && audioTrack == clip.track)
                 RoundedRectangle(cornerRadius: 5)
                     .strokeBorder(active ? CapturePalette.accent : CapturePalette.border, lineWidth: active ? 2 : 1)
             }
@@ -359,7 +370,7 @@ struct RecordingTimelineView: View {
                     Section(title(of: track)) {
                         ForEach(timeline.clips.filter { $0.track == track }.sorted { $0.start < $1.start }) { option in
                             Button("\(Self.time(option.start)) – \(Self.time(option.end))") {
-                                selectedID = option.id
+                                select(option)
                             }
                         }
                     }
@@ -386,7 +397,11 @@ struct RecordingTimelineView: View {
             .buttonStyle(.borderedProminent)
             .foregroundStyle(CapturePalette.canvas)
             .disabled(!inside)
-            if clip.track != .backing && tracks.contains(.guitar) && tracks.contains(.video) {
+            if clip.track != .video {
+                Button("音量", systemImage: "speaker.wave.2") { showVolume(clip.track) }
+                    .accessibilityIdentifier("timeline.volume")
+            }
+            if clip.track.linksToPictureOrInput && tracks.contains(.guitar) && tracks.contains(.video) {
                 if timeline.partner(of: clip) != nil {
                     Button("分离音画", systemImage: "waveform") {
                         change { try $0.unpair(clip.id) }
@@ -490,6 +505,7 @@ struct RecordingTimelineView: View {
         case .video: return "画面"
         case .guitar: return inputTrackName
         case .backing: return "伴奏"
+        case .metronome: return "节拍器"
         }
     }
 
@@ -498,6 +514,7 @@ struct RecordingTimelineView: View {
         case .video: return Color(red: 0.27, green: 0.36, blue: 0.45)
         case .guitar: return Color(red: 0.19, green: 0.36, blue: 0.34)
         case .backing: return Color(red: 0.35, green: 0.29, blue: 0.37)
+        case .metronome: return Color(red: 0.43, green: 0.31, blue: 0.19)
         }
     }
 

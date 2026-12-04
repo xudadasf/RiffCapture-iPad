@@ -24,19 +24,25 @@ final class TakeWriter {
     private var ownsVideoFile = false
     private var ownsAudioFile = false
     private var playback: RecordedPlayback?
+    private let mode: RecordingMode
+    private let metronomePlan: RecordingPlaybackPlan?
+    private var scoreClickFile: AVAudioFile?
     var onStartupPhase: ((CaptureStartupTrace.Stage, CaptureStartupTrace.Edge) -> Void)?
     var hasSamples: Bool { firstVideoPTS != nil || audioFrames > 0 }
 
     init(directory: URL, inputName: String, inputUID: String, isUSBInput: Bool,
-         startPTS: CMTime? = nil, playback: RecordedPlayback? = nil) throws {
+         startPTS: CMTime? = nil, playback: RecordedPlayback? = nil, mode: RecordingMode = .video,
+         metronomePlan: RecordingPlaybackPlan? = nil) throws {
         self.directory = directory
         self.inputName = inputName
         self.inputUID = inputUID
         self.isUSBInput = isUSBInput
         recordingStartPTS = startPTS
         self.playback = playback
+        self.mode = mode
+        self.metronomePlan = metronomePlan
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for name in ["video.mov", "guitar.caf", "recording.mp4"] {
+        for name in ["video.mov", "guitar.caf", "recording.mp4", "recording.m4a", "metronome.caf"] {
             guard !FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) else {
                 throw CaptureError.message("录制目录已存在素材，请创建新录制。")
             }
@@ -46,7 +52,9 @@ final class TakeWriter {
     func append(_ sample: CMSampleBuffer, isVideo: Bool) throws {
         guard !failed, CMSampleBufferDataIsReady(sample) else { return }
         do {
-            if isVideo { try appendVideo(sample) } else { try appendAudio(sample) }
+            if isVideo {
+                if mode == .video { try appendVideo(sample) }
+            } else { try appendAudio(sample) }
         } catch {
             failed = true
             throw error
@@ -57,9 +65,13 @@ final class TakeWriter {
         failed = true
     }
 
-    func prepare(audioFormat: AVAudioFormat, videoDimensions: CMVideoDimensions) throws {
-        try openVideo(videoDimensions)
+    func prepare(audioFormat: AVAudioFormat, videoDimensions: CMVideoDimensions?) throws {
+        if mode == .video {
+            guard let videoDimensions else { throw CaptureError.message("没有有效的视频尺寸。") }
+            try openVideo(videoDimensions)
+        }
         try openAudio(audioFormat)
+        if let url = metronomePlan?.scoreClickURL { scoreClickFile = try AVAudioFile(forReading: url) }
     }
 
     func arm(at pts: CMTime) { recordingStartPTS = pts }
@@ -211,26 +223,24 @@ final class TakeWriter {
         audioFile = nil
         var preparationError: Error?
         do { try discardUnusedFiles() } catch { preparationError = error }
-        guard let writer, let videoInput, let firstVideoPTS,
-              let lastVideoEnd, writer.status == .writing else {
-            writer?.cancelWriting()
-            completion(.failure(preparationError ?? writer?.error ?? CaptureError.message("录制太短或没有收到音视频，请录制至少一秒后再停止。原文件已保留。")))
+        guard let origin = (mode == .video ? firstVideoPTS : firstAudioPTS) else {
+            completion(.failure(preparationError ?? writer?.error ?? CaptureError.message("录制太短或没有收到输入，已有原文件保留。")))
             return
         }
-        let offset = firstAudioPTS.map { CMTimeSubtract($0, firstVideoPTS).seconds } ?? 0
-        if let metadata = playback, let recordingStartPTS {
-            playback = RecordedPlayback(
-                backingFilename: metadata.backingFilename, backingDisplayName: metadata.backingDisplayName,
-                backingSourceStartSeconds: metadata.backingSourceStartSeconds,
-                backingOffsetSeconds: CMTimeSubtract(recordingStartPTS, firstVideoPTS).seconds,
-                countInBars: metadata.countInBars, bpm: metadata.bpm,
-                beatsPerBar: metadata.beatsPerBar, beatUnit: metadata.beatUnit,
-                scoreStartSeconds: metadata.scoreStartSeconds.map { _ in CMTimeSubtract(firstVideoPTS, recordingStartPTS).seconds }
-            )
+        let offset = firstAudioPTS.map { CMTimeSubtract($0, origin).seconds } ?? 0
+        let transportOffset = recordingStartPTS.map { CMTimeSubtract($0, origin).seconds } ?? 0
+        if var metadata = playback {
+            metadata.backingOffsetSeconds = transportOffset
+            metadata.scoreStartSeconds = metadata.scoreStartSeconds.map { _ in -transportOffset }
+            if metronomePlan != nil {
+                metadata.metronomeFilename = "metronome.caf"
+                metadata.metronomeOffsetSeconds = transportOffset
+            }
+            playback = metadata
         }
         if let firstAudioPTS, audioFrames > 0 {
             let timing = Timing(
-                videoStartPTS: firstVideoPTS.seconds, audioStartPTS: firstAudioPTS.seconds,
+                mode: mode, videoStartPTS: firstVideoPTS?.seconds, audioStartPTS: firstAudioPTS.seconds,
                 audioOffsetSeconds: offset, sampleRate: audioSampleRate, channels: audioChannels,
                 audioFrames: audioFrames, inputName: inputName, isUSBInput: isUSBInput, warning: warning,
                 playback: playback
@@ -240,16 +250,41 @@ final class TakeWriter {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 try encoder.encode(timing).write(to: directory.appendingPathComponent("timing.json"), options: .atomic)
             } catch {
-                preparationError = CaptureError.message("时间戳文件保存失败，原始音视频已保留：\(error.localizedDescription)")
+                preparationError = CaptureError.message("时间戳文件保存失败，原始素材已保留：\(error.localizedDescription)")
             }
         } else {
-            preparationError = CaptureError.message("没有收到录音数据，已保留无声视频。请检查音源后重试。")
+            preparationError = CaptureError.message(mode == .video ? "没有收到录音数据，已保留无声视频。请检查音源后重试。" : "没有收到可保存的录音数据。请检查音源后重试。")
+        }
+        func export(_ duration: Double) {
+            Task { [self] in
+                do {
+                    if let metronomePlan {
+                        try RecordingMetronome.saveTrack(in: directory, seconds: duration - transportOffset,
+                                                         plan: metronomePlan, scoreClick: scoreClickFile)
+                    }
+                    let duration = try await TakeExporter.export(directory: directory, audioOffsetSeconds: offset, playback: playback, mode: mode)
+                    completion(.success(CapturedTake(directory: directory,
+                        videoURL: mode == .video ? directory.appendingPathComponent("video.mov") : nil,
+                        audioURL: directory.appendingPathComponent("guitar.caf"), outputURL: directory.appendingPathComponent(mode.outputFilename),
+                        duration: duration, inputName: inputName, isUSBInput: isUSBInput, audioOffsetSeconds: offset,
+                        warning: warning, playback: playback, mode: mode)))
+                } catch { completion(.failure(error)) }
+            }
+        }
+        if mode == .audioOnly {
+            if let preparationError { completion(.failure(preparationError)); return }
+            export(Double(audioFrames) / audioSampleRate)
+            return
+        }
+        guard let writer, let videoInput, let lastVideoEnd, writer.status == .writing else {
+            completion(.failure(writer?.error ?? CaptureError.message("视频收尾失败，原文件已保留。")))
+            return
         }
         // Metadata failure must not cancelWriting(), which deletes the captured video.
         let finishingError = preparationError
         writer.endSession(atSourceTime: lastVideoEnd)
         videoInput.markAsFinished()
-        writer.finishWriting { [self] in
+        writer.finishWriting {
             guard writer.status == .completed else {
                 completion(.failure(writer.error ?? CaptureError.message("视频收尾失败，原文件已保留。")))
                 return
@@ -258,24 +293,13 @@ final class TakeWriter {
                 completion(.failure(finishingError))
                 return
             }
-            Task {
-                do {
-                    let duration = try await TakeExporter.export(directory: directory, audioOffsetSeconds: offset, playback: playback)
-                    completion(.success(CapturedTake(
-                        directory: directory,
-                        videoURL: directory.appendingPathComponent("video.mov"),
-                        audioURL: directory.appendingPathComponent("guitar.caf"),
-                        outputURL: directory.appendingPathComponent("recording.mp4"),
-                        duration: duration, inputName: inputName, isUSBInput: isUSBInput,
-                        audioOffsetSeconds: offset, warning: warning, playback: playback
-                    )))
-                } catch { completion(.failure(error)) }
-            }
+            export(CMTimeSubtract(lastVideoEnd, origin).seconds)
         }
     }
 
     private struct Timing: Codable {
-        let videoStartPTS: Double
+        let mode: RecordingMode
+        let videoStartPTS: Double?
         let audioStartPTS: Double
         let audioOffsetSeconds: Double
         let sampleRate: Double

@@ -84,7 +84,7 @@ private struct EditScorePreparationView: View {
                         finished = true
                         finish(prepared)
                     })
-                        .frame(height: 140)
+                        .frame(height: 224)
                 }
                 if case .failed(let message) = state {
                     Text(message).foregroundStyle(.red)

@@ -11,8 +11,10 @@ struct RecordingEdit: Codable, Equatable {
     var endSeconds: Double? = nil
     var guitarGain = 0.8
     var backingGain = 0.65
+    var metronomeGain = 0.0
     var guitarOffsetSeconds = 0.0
     var backingOffsetSeconds = 0.0
+    var metronomeOffsetSeconds = 0.0
     var scoreOverlayEnabled = false
     var scoreOverlayOpacity = 0.8
     var scoreBackgroundOpacity = 0.8
@@ -35,6 +37,16 @@ struct RecordingEdit: Codable, Equatable {
         directory.appendingPathComponent("Edit", isDirectory: true)
     }
 
+    func requiresNewComposition(comparedWith prior: Self) -> Bool {
+        var copy = prior
+        copy.guitarGain = guitarGain
+        copy.backingGain = backingGain
+        copy.metronomeGain = metronomeGain
+        copy.linkedEditing = linkedEditing
+        copy.scoreOverlayLayout = scoreOverlayLayout
+        return self != copy
+    }
+
     func selection(duration: Double) throws -> ClosedRange<Double> {
         let end = endSeconds ?? duration
         guard duration.isFinite, duration > 0,
@@ -42,6 +54,8 @@ struct RecordingEdit: Codable, Equatable {
               end <= duration + 0.000001, startSeconds < min(end, duration),
               guitarGain.isFinite, (0...1).contains(guitarGain),
               backingGain.isFinite, (0...1).contains(backingGain),
+              metronomeGain.isFinite, (0...1).contains(metronomeGain),
+              metronomeOffsetSeconds.isFinite, Self.offsetRange.contains(metronomeOffsetSeconds),
               scoreOverlayOpacity.isFinite, (0...1).contains(scoreOverlayOpacity),
               scoreBackgroundOpacity.isFinite, (0...1).contains(scoreBackgroundOpacity),
               scoreOverlayLayout.isValid,
@@ -62,6 +76,8 @@ extension RecordingEdit {
         endSeconds = try fields.decodeIfPresent(Double.self, forKey: .endSeconds)
         guitarGain = try fields.decode(Double.self, forKey: .guitarGain)
         backingGain = try fields.decode(Double.self, forKey: .backingGain)
+        metronomeGain = try fields.decodeIfPresent(Double.self, forKey: .metronomeGain) ?? 0
+        metronomeOffsetSeconds = try fields.decodeIfPresent(Double.self, forKey: .metronomeOffsetSeconds) ?? 0
         guitarOffsetSeconds = try fields.decode(Double.self, forKey: .guitarOffsetSeconds)
         backingOffsetSeconds = try fields.decode(Double.self, forKey: .backingOffsetSeconds)
         scoreOverlayEnabled = try fields.decodeIfPresent(Bool.self, forKey: .scoreOverlayEnabled) ?? scoreOverlayEnabled
@@ -96,9 +112,29 @@ extension RecordedPlayback {
 
 struct RecordingComposition {
     let asset: AVMutableComposition
-    let audioMix: AVAudioMix?
     let duration: Double
-    var videoComposition: AVVideoComposition? = nil
+    let videoComposition: AVVideoComposition?
+    let audioTracks: [RecordingTrack: AVCompositionTrack]
+    let edit: RecordingEdit
+
+    var audioMix: AVAudioMix? { audioMix(for: edit) }
+
+    func audioMix(for edit: RecordingEdit) -> AVAudioMix {
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = audioTracks.compactMap { kind, track in
+            let gain: Double
+            switch kind {
+            case .guitar: gain = edit.guitarGain
+            case .backing: gain = edit.backingGain
+            case .metronome: gain = edit.metronomeGain
+            case .video: return nil
+            }
+            let parameters = AVMutableAudioMixInputParameters(track: track)
+            parameters.setVolume(Float(gain), at: .zero)
+            return parameters
+        }
+        return mix
+    }
 
     func playerItem() -> AVPlayerItem {
         let item = AVPlayerItem(asset: asset)
@@ -114,28 +150,28 @@ enum RecordingComposer {
         let range: CMTimeRange
         let sourceStart: Double
         let offset: Double
-        let gain: Double
     }
 
     static func raw(directory: URL, audioOffsetSeconds: Double, playback: RecordedPlayback?,
                     edit: RecordingEdit, previewLayout: ScoreOverlayPreviewLayout? = nil,
-                    importedDirectory: URL? = nil) async throws -> RecordingComposition {
+                    importedDirectory: URL? = nil, mode: RecordingMode = .video) async throws -> RecordingComposition {
         try Task.checkCancellation()
-        let video = AVURLAsset(url: directory.appendingPathComponent("video.mov"))
+        let video = mode == .video ? AVURLAsset(url: directory.appendingPathComponent("video.mov")) : nil
         let guitar = AVURLAsset(url: directory.appendingPathComponent("guitar.caf"))
         // AVAssetTrack references its asset weakly, including while inserting segments asynchronously.
-        var sourceAssets = [video, guitar]
+        var sourceAssets = [video, guitar].compactMap { $0 }
         defer { withExtendedLifetime(sourceAssets) {} }
-        guard let videoTrack = try await video.loadTracks(withMediaType: .video).first,
-              let guitarTrack = try await guitar.loadTracks(withMediaType: .audio).first else {
+        guard let guitarTrack = try await guitar.loadTracks(withMediaType: .audio).first else {
             throw CaptureError.message("缺少可读取的原始画面或音轨。")
         }
-        let videoRange = try await videoTrack.load(.timeRange)
         let guitarRange = try await guitarTrack.load(.timeRange)
+        let videoTrack = try await video?.loadTracks(withMediaType: .video).first
+        guard mode == .audioOnly || videoTrack != nil else { throw CaptureError.message("无法读取原始画面。") }
+        let videoRange = try await videoTrack?.load(.timeRange) ?? guitarRange
         _ = try AudioAlignment(offset: audioOffsetSeconds, audioDuration: guitarRange.duration.seconds,
                                videoDuration: videoRange.duration.seconds)
         var audio = [RecordingTrack.guitar: AudioSource(track: guitarTrack, range: guitarRange, sourceStart: 0,
-            offset: audioOffsetSeconds + edit.guitarOffsetSeconds, gain: edit.guitarGain)]
+            offset: audioOffsetSeconds + edit.guitarOffsetSeconds)]
         if let playback, let url = try playback.backingURL(in: directory) {
             let backing = AVURLAsset(url: url)
             sourceAssets.append(backing)
@@ -144,7 +180,19 @@ enum RecordingComposer {
             }
             audio[.backing] = AudioSource(track: track, range: try await track.load(.timeRange),
                 sourceStart: playback.backingSourceStartSeconds,
-                offset: playback.backingOffsetSeconds + edit.backingOffsetSeconds, gain: edit.backingGain)
+                offset: playback.backingOffsetSeconds + edit.backingOffsetSeconds)
+        }
+        if let name = playback?.metronomeFilename {
+            guard name == "metronome.caf", let offset = playback?.metronomeOffsetSeconds, offset.isFinite else {
+                throw CaptureError.message("节拍器素材或对齐时间无效。")
+            }
+            let asset = AVURLAsset(url: directory.appendingPathComponent(name))
+            sourceAssets.append(asset)
+            guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+                throw CaptureError.message("无法读取节拍器音轨。")
+            }
+            audio[.metronome] = AudioSource(track: track, range: try await track.load(.timeRange),
+                sourceStart: 0, offset: offset + edit.metronomeOffsetSeconds)
         }
         return try await compose(video: videoTrack, videoRange: videoRange, audio: audio,
                                  directory: directory, playback: playback, edit: edit, previewLayout: previewLayout,
@@ -152,36 +200,77 @@ enum RecordingComposer {
     }
 
     static func rendered(source: URL, edit: RecordingEdit, playback: RecordedPlayback? = nil,
-                         previewLayout: ScoreOverlayPreviewLayout? = nil, importedDirectory: URL? = nil) async throws -> RecordingComposition {
+                         previewLayout: ScoreOverlayPreviewLayout? = nil, importedDirectory: URL? = nil, mode: RecordingMode = .video) async throws -> RecordingComposition {
         try Task.checkCancellation()
         let original = AVURLAsset(url: source)
         defer { withExtendedLifetime(original) {} }
-        guard let video = try await original.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.message("无法读取原 MP4 的视频轨道。")
+        let video = try await original.loadTracks(withMediaType: .video).first
+        let sound = try await original.loadTracks(withMediaType: .audio).first
+        guard let clock = video ?? sound, mode == .audioOnly || video != nil else {
+            throw CaptureError.message("无法读取原片的媒体轨道。")
         }
-        let videoRange = try await video.load(.timeRange)
+        let videoRange = try await clock.load(.timeRange)
         var audio: [RecordingTrack: AudioSource] = [:]
-        if let track = try await original.loadTracks(withMediaType: .audio).first {
+        var settings = edit
+        if edit.timeline == nil { settings.guitarGain = 1 }
+        if let track = sound {
             let range = try await track.load(.timeRange)
             // Older MP4-only edits played the baked-in mix at its original gain and offset.
             let shift = edit.timeline == nil ? 0 : edit.guitarOffsetSeconds
             audio[.guitar] = AudioSource(track: track, range: range, sourceStart: 0,
-                offset: CMTimeSubtract(range.start, videoRange.start).seconds + shift,
-                gain: edit.timeline == nil ? 1 : edit.guitarGain)
+                offset: CMTimeSubtract(range.start, videoRange.start).seconds + shift)
         }
         return try await compose(video: video, videoRange: videoRange, audio: audio,
-                                 directory: source.deletingLastPathComponent(), playback: playback, edit: edit,
+                                 directory: source.deletingLastPathComponent(), playback: playback, edit: settings,
                                  previewLayout: previewLayout, importedDirectory: importedDirectory)
     }
 
-    private static func compose(video: AVAssetTrack, videoRange: CMTimeRange, audio: [RecordingTrack: AudioSource],
+    private static func compose(video: AVAssetTrack?, videoRange: CMTimeRange, audio: [RecordingTrack: AudioSource],
                                 directory: URL, playback: RecordedPlayback?, edit: RecordingEdit,
                                 previewLayout: ScoreOverlayPreviewLayout?, importedDirectory: URL?) async throws -> RecordingComposition {
         let selection = try edit.selection(duration: videoRange.duration.seconds)
         let timeline = edit.timeline ?? .initial(selection: selection, hasAudio: audio[.guitar] != nil,
-            hasBacking: audio[.backing] != nil, sourceDuration: videoRange.duration.seconds)
+            hasBacking: audio[.backing] != nil, sourceDuration: videoRange.duration.seconds,
+            hasVideo: video != nil, hasMetronome: audio[.metronome] != nil)
         try timeline.validate(sourceDuration: videoRange.duration.seconds)
         let composition = AVMutableComposition()
+        var hasVideoGaps = false
+        if let video {
+            hasVideoGaps = try await insertPicture(video, videoRange: videoRange, timeline: timeline, into: composition)
+        } else if timeline.clips.contains(where: { $0.track == .video }) {
+            throw CaptureError.message("纯音频录制中没有画面素材。")
+        }
+        var tracks = [RecordingTrack: AVCompositionTrack]()
+        for kind in [RecordingTrack.guitar, .backing, .metronome] {
+            let clips = timeline.clips.filter { $0.track == kind }.sorted { $0.start < $1.start }
+            guard let source = audio[kind] else {
+                guard clips.isEmpty else { throw CaptureError.message("找不到时间线使用的音轨。") }
+                continue
+            }
+            if let destination = try insertAudio(source, clips: clips, into: composition) {
+                tracks[kind] = destination
+            }
+        }
+        try Task.checkCancellation()
+        let overlay: AVVideoComposition?
+        if video != nil {
+            overlay = try await RecordingScoreOverlay.videoComposition(for: composition, directory: directory,
+                playback: playback, edit: edit, timeline: timeline, hasVideoGaps: hasVideoGaps, previewLayout: previewLayout,
+                importedDirectory: importedDirectory)
+        } else {
+            overlay = nil
+            guard !tracks.isEmpty else { throw CaptureError.message("当前剪辑范围内没有音频素材。") }
+            let end = time(timeline.duration)
+            if end > composition.duration {
+                composition.insertEmptyTimeRange(CMTimeRange(start: composition.duration, end: end))
+            }
+        }
+        return RecordingComposition(asset: composition, duration: timeline.duration, videoComposition: overlay,
+                                    audioTracks: tracks, edit: edit)
+    }
+
+    private static func insertPicture(_ video: AVAssetTrack, videoRange: CMTimeRange, timeline: RecordingTimeline,
+                                      into composition: AVMutableComposition) async throws -> Bool {
         guard let picture = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw CaptureError.message("无法创建视频轨道。")
         }
@@ -208,29 +297,11 @@ enum RecordingComposer {
             cursor = end
         }
         try fillPictureGap(until: time(timeline.duration))
-
-        var parameters: [AVAudioMixInputParameters] = []
-        for kind in [RecordingTrack.guitar, .backing] {
-            let clips = timeline.clips.filter { $0.track == kind }.sorted { $0.start < $1.start }
-            guard let source = audio[kind] else {
-                guard clips.isEmpty else { throw CaptureError.message("找不到时间线使用的音轨。") }
-                continue
-            }
-            if let input = try insertAudio(source, clips: clips, into: composition) {
-                parameters.append(input)
-            }
-        }
-        let mix = AVMutableAudioMix()
-        mix.inputParameters = parameters
-        try Task.checkCancellation()
-        let overlay = try await RecordingScoreOverlay.videoComposition(for: composition, directory: directory,
-            playback: playback, edit: edit, timeline: timeline, hasVideoGaps: hasVideoGaps, previewLayout: previewLayout,
-            importedDirectory: importedDirectory)
-        return RecordingComposition(asset: composition, audioMix: mix, duration: timeline.duration, videoComposition: overlay)
+        return hasVideoGaps
     }
 
     private static func insertAudio(_ source: AudioSource, clips: [RecordingClip],
-                                    into composition: AVMutableComposition) throws -> AVAudioMixInputParameters? {
+                                    into composition: AVMutableComposition) throws -> AVMutableCompositionTrack? {
         let length = source.range.duration.seconds
         guard length.isFinite, length > 0, source.sourceStart.isFinite, source.sourceStart >= 0,
               source.sourceStart < length, source.offset.isFinite else {
@@ -252,10 +323,7 @@ enum RecordingComposer {
                 start: CMTimeAdd(source.range.start, time(source.sourceStart + start - source.offset)),
                 duration: CMTimeSubtract(until, position)), of: source.track, at: position)
         }
-        guard let destination else { return nil }
-        let parameters = AVMutableAudioMixInputParameters(track: destination)
-        parameters.setVolume(Float(source.gain), at: .zero)
-        return parameters
+        return destination
     }
 
     private static func time(_ seconds: Double) -> CMTime {

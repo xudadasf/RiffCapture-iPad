@@ -3,6 +3,17 @@ import XCTest
 @testable import RiffCapture
 
 final class CaptureTests: XCTestCase {
+    func testAudioOnlyDoesNotQueryOrRequestCameraPermission() async {
+        var checked: [AVMediaType] = []
+        let permissions = await CaptureService.permissions(for: .audioOnly) { type in
+            checked.append(type)
+            return type == .audio
+        }
+        XCTAssertEqual(checked, [.audio])
+        XCTAssertNil(permissions.camera)
+        XCTAssertTrue(permissions.audio)
+    }
+
     func testAudioArrivingLaterPreservesLeadingVideo() throws {
         let plan = try AudioAlignment(offset: 0.2, audioDuration: 3, videoDuration: 2)
         XCTAssertEqual(plan.sourceStart, 0)

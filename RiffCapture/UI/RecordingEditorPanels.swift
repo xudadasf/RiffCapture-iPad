@@ -86,11 +86,10 @@ struct RecordingEditorAudioControls: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(title).font(.subheadline.weight(.medium))
             Image(systemName: "speaker.wave.2").foregroundStyle(CapturePalette.secondaryText)
                 .accessibilityHidden(true)
             Slider(value: $gain, in: 0...1, step: 0.01)
-                .frame(width: 115)
+                .frame(minWidth: 90, maxWidth: 320)
                 .accessibilityLabel("\(title)音量")
             Text("\(Int((gain * 100).rounded()))%")
                 .font(.caption.monospacedDigit()).foregroundStyle(CapturePalette.secondaryText)

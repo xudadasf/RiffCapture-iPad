@@ -22,7 +22,8 @@ struct RecordingPlaybackPlan {
         guard bpm.isFinite, bpm > 0, bpm <= 1_000,
               (1...32).contains(beatsPerBar), [1, 2, 4, 8, 16, 32, 64].contains(beatUnit),
               backingSourceStartSeconds.isFinite, backingSourceStartSeconds >= 0,
-              [backingVolume, scoreVolume, clickVolume].allSatisfy({ $0.isFinite && (0...1).contains($0) }) else {
+              scoreVolume.isFinite, (0...1).contains(scoreVolume),
+              [backingVolume, clickVolume].allSatisfy({ $0.isFinite && (0...2).contains($0) }) else {
             throw CaptureError.message("录制的速度、拍号、预备拍或音量设置无效。")
         }
         let times = countInBoundaries
@@ -77,6 +78,8 @@ final class RecordingPlaybackEngine {
     private let clickPlayer = AVAudioPlayerNode()
     private let backingPlayer = AVAudioPlayerNode()
     private let scorePlayer = AVAudioPlayerNode()
+    private let cueMixer = AVAudioMixerNode()
+    private let cueGain = AVAudioUnitEQ(numberOfBands: 1)
     private var files: [AVAudioFile] = []
     private var plan: RecordingPlaybackPlan?
     private(set) var monitor: USBInputMonitor?
@@ -122,28 +125,38 @@ final class RecordingPlaybackEngine {
         try plan.validate()
         let bar = try RecordingMetronome.makeBar(boundaries: plan.countInBoundaries)
         countInDuration = plan.countInEnabled ? Double(bar.frameLength) / bar.format.sampleRate : 0
-        let hardware = engine.outputNode.outputFormat(forBus: 0)
-        guard hardware.sampleRate > 0, hardware.channelCount > 0 else {
+        let outputFormat = engine.isInManualRenderingMode ? engine.manualRenderingFormat : engine.outputNode.outputFormat(forBus: 0)
+        guard outputFormat.sampleRate > 0, outputFormat.channelCount > 0,
+              let cueFormat = AVAudioFormat(standardFormatWithSampleRate: outputFormat.sampleRate,
+                                             channels: min(2, outputFormat.channelCount)) else {
             throw CaptureError.message("当前设备没有可用的监听输出。")
         }
         self.plan = plan
+        // Player volume tops out at unity. A shared +6.02 dB stage gives the cue controls a 0...2 linear range.
+        // Dry USB monitoring and score playback stay on the main mixer.
+        engine.attach(cueMixer)
+        engine.attach(cueGain)
+        cueGain.bands[0].bypass = true
+        cueGain.globalGain = 20 * log10(Float(2))
+        engine.connect(cueGain, to: engine.mainMixerNode, format: cueFormat)
+        engine.connect(cueMixer, to: cueGain, format: cueFormat)
         if plan.countInEnabled {
             engine.attach(countInPlayer)
-            engine.connect(countInPlayer, to: engine.mainMixerNode, format: bar.format)
+            engine.connect(countInPlayer, to: cueMixer, format: bar.format)
             countInPlayer.scheduleBuffer(bar)
-            countInPlayer.volume = plan.clickVolume
+            countInPlayer.volume = plan.clickVolume / 2
         }
 
         if let click = plan.scoreClickURL {
-            try scheduleFile(click, on: clickPlayer)
+            try scheduleFile(click, on: clickPlayer, mixer: cueMixer)
         } else {
             engine.attach(clickPlayer)
-            engine.connect(clickPlayer, to: engine.mainMixerNode, format: bar.format)
+            engine.connect(clickPlayer, to: cueMixer, format: bar.format)
             clickPlayer.scheduleBuffer(bar, at: nil, options: .loops)
         }
         if let backing = plan.backingURL {
-            try scheduleFile(backing, on: backingPlayer, sourceStart: plan.backingSourceStartSeconds)
-            backingPlayer.volume = plan.backingVolume
+            try scheduleFile(backing, on: backingPlayer, sourceStart: plan.backingSourceStartSeconds, mixer: cueMixer)
+            backingPlayer.volume = plan.backingVolume / 2
         }
         if let score = plan.scoreAudioURL { try scheduleFile(score, on: scorePlayer) }
         setEnabled(metronome: plan.metronomeEnabled, scoreAudio: plan.scoreAudioEnabled)
@@ -180,9 +193,22 @@ final class RecordingPlaybackEngine {
     }
 
     func setEnabled(metronome: Bool, scoreAudio: Bool) {
-        guard let plan else { return }
-        clickPlayer.volume = metronome ? plan.clickVolume : 0
+        guard var plan else { return }
+        plan.metronomeEnabled = metronome
+        plan.scoreAudioEnabled = scoreAudio
+        self.plan = plan
+        clickPlayer.volume = metronome ? plan.clickVolume / 2 : 0
         if plan.scoreAudioURL != nil { scorePlayer.volume = scoreAudio ? plan.scoreVolume : 0 }
+    }
+
+    func setMonitorMix(backing: Float, click: Float) {
+        guard var plan, backing.isFinite, click.isFinite else { return }
+        plan.backingVolume = min(2, max(0, backing))
+        plan.clickVolume = min(2, max(0, click))
+        self.plan = plan
+        backingPlayer.volume = plan.backingVolume / 2
+        countInPlayer.volume = plan.clickVolume / 2
+        clickPlayer.volume = plan.metronomeEnabled ? plan.clickVolume / 2 : 0
     }
 
     func stop() {
@@ -193,11 +219,14 @@ final class RecordingPlaybackEngine {
             player.stop()
             engine.detach(player)
         }
+        if engine.attachedNodes.contains(cueMixer) { engine.detach(cueMixer) }
+        if engine.attachedNodes.contains(cueGain) { engine.detach(cueGain) }
         files.removeAll()
         isScheduled = false
     }
 
-    private func scheduleFile(_ url: URL, on player: AVAudioPlayerNode, sourceStart: Double = 0) throws {
+    private func scheduleFile(_ url: URL, on player: AVAudioPlayerNode, sourceStart: Double = 0,
+                              mixer: AVAudioMixerNode? = nil) throws {
         let file = try AVAudioFile(forReading: url)
         guard sourceStart < Double(file.length) / file.processingFormat.sampleRate else {
             throw CaptureError.message("音频为空，或伴奏起点超出文件时长。")
@@ -207,7 +236,7 @@ final class RecordingPlaybackEngine {
             throw CaptureError.message("音频为空，或伴奏起点超出文件时长。")
         }
         engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: file.processingFormat)
+        engine.connect(player, to: mixer ?? engine.mainMixerNode, format: file.processingFormat)
         var frame = start
         // scheduleSegment uses a UInt32 frame count; enqueue long files without truncation.
         while frame < file.length {

@@ -15,6 +15,10 @@ struct CaptureRouteWait {
 
 /// Updated only by actual, validated capture callbacks. Silence is valid audio.
 struct CaptureReadinessGate {
+    let mode: RecordingMode
+
+    init(mode: RecordingMode = .video) { self.mode = mode }
+
     private static let maximumGap = 0.75
     private(set) var audioCallbacks = 0
     private(set) var audioFrames = 0
@@ -52,16 +56,18 @@ struct CaptureReadinessGate {
     }
 
     func isReady(at now: Double) -> Bool {
-        guard audioCallbacks >= 3, audioFrames > 0, videoFrames >= 3,
-              let firstAudioHostTime, let lastAudioHostTime, let firstVideoHostTime, let lastVideoHostTime,
-              lastAudioHostTime - firstAudioHostTime >= 0.15,
+        guard audioCallbacks >= 3, audioFrames > 0, let firstAudioHostTime, let lastAudioHostTime,
+              lastAudioHostTime - firstAudioHostTime >= 0.15, now >= lastAudioHostTime,
+              now - lastAudioHostTime <= Self.maximumGap else { return false }
+        if mode == .audioOnly { return true }
+        guard videoFrames >= 3, let firstVideoHostTime, let lastVideoHostTime,
               lastVideoHostTime - firstVideoHostTime >= 0.10 else { return false }
-        return now >= lastAudioHostTime && now - lastAudioHostTime <= Self.maximumGap
-            && now >= lastVideoHostTime && now - lastVideoHostTime <= Self.maximumGap
+        return now >= lastVideoHostTime && now - lastVideoHostTime <= Self.maximumGap
     }
 
     func stalledStream(at now: Double, timeout: Double = 1.5) -> String? {
         guard let lastAudioHostTime, now - lastAudioHostTime <= timeout else { return "音频输入" }
+        if mode == .audioOnly { return nil }
         guard let lastVideoHostTime, now - lastVideoHostTime <= timeout else { return "摄像头" }
         return nil
     }

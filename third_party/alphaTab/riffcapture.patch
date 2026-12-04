@@ -85,3 +85,20 @@
          }
 
          const startTick: number = this._tickCache?.getBeatStart(startBeat.beat) ?? startBeat.beat.absolutePlaybackStart;
+--- a/packages/alphatab/src/rendering/EffectBandSlot.ts
++++ b/packages/alphatab/src/rendering/EffectBandSlot.ts
+@@ -56,9 +56,11 @@
+             return true;
+         }
+
+-        // beat is already added and this is an "extended" band connecting to the previous bar
+-        if(this.shared.lastBeat === band.firstBeat){
+-            return true;
++        // Only the same effect continuing from an earlier bar can share this boundary.
++        // Separate simultaneous labels, even if both occupy just one beat.
++        if (this.shared.lastBeat === band.firstBeat) {
++            return this.bands.some(previous => previous.info.effectId === band.info.effectId &&
++                previous.voice.bar.index < band.voice.bar.index);
+         }
+
+         // newly added band is after current beat

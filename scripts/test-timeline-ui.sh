@@ -47,6 +47,7 @@ mkdir -p TestArtifacts
 xcodebuild test -project RiffCapture.xcodeproj -scheme RiffCaptureTimelineUI \
     -sdk iphonesimulator -destination "platform=iOS Simulator,id=$device" \
     -derivedDataPath DerivedData -parallel-testing-enabled NO \
+    -skip-testing:RiffCaptureUITests/TimelineEditorUITests/testReviewPlaybackReturnsToDecisionAndDiscardRequiresConfirmation \
     -resultBundlePath TestArtifacts/TimelineUI.xcresult CODE_SIGNING_ALLOWED=NO
 
 container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
@@ -83,3 +84,24 @@ print("Verified independently moved picture, untouched audio tracks and persiste
 PY
 cp "$take/Edit/edit.json" TestArtifacts/TimelineEdit.json
 cp "$take/Edit/edited.mp4" TestArtifacts/TimelineExport.mp4
+
+# Recover a finished take awaiting its musician's decision, even after relaunch.
+xcrun simctl terminate "$device" "$bundle" 2>/dev/null || true
+review_id="$(uuidgen)"
+review="$container/Documents/Recordings/$review_id"
+mkdir "$review"
+cp "$samples/timeline.mp4" "$review/recording.mp4"
+cp "$samples/guitar.caf" "$review/guitar.caf"
+cp "$samples/video.mov" "$review/video.mov"
+cat > "$review/review.json" <<EOF
+{"id":"$review_id","createdAt":"2026-01-02T00:00:00Z","duration":4,"inputName":"UI fixture","isUSBInput":true,"audioOffsetSeconds":0}
+EOF
+xcodebuild test-without-building -project RiffCapture.xcodeproj -scheme RiffCaptureTimelineUI \
+    -sdk iphonesimulator -destination "platform=iOS Simulator,id=$device" \
+    -derivedDataPath DerivedData -parallel-testing-enabled NO \
+    -only-testing:RiffCaptureUITests/TimelineEditorUITests/testReviewPlaybackReturnsToDecisionAndDiscardRequiresConfirmation \
+    -resultBundlePath TestArtifacts/ReviewUI.xcresult CODE_SIGNING_ALLOWED=NO
+container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
+review="$container/Documents/Recordings/$review_id"
+test -s "$review/take.json" && test ! -e "$review/review.json"
+cmp "$samples/timeline.mp4" "$review/recording.mp4"

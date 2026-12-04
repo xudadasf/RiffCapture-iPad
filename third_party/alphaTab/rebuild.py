@@ -8,7 +8,7 @@ import tarfile
 
 
 PACKAGE_SHA512 = "VN5rfTZZWgA63Ny1aDKCp02k3Qm9CHhg4Q9AnK0kHm7G+fNDNZo36TeToPDFoJ6VpB9+AHcCrHwHFUP1tKqdsw=="
-BUNDLE_SHA256 = "793054a4e3c60a297c06198ff4704dae0813830e2f5245c6dd8917b9df233a0d"
+BUNDLE_SHA256 = "d44ee23ab9253ad1fc54728a563dcbd2f50b48640d246405e4d3f13e8559e3d0"
 REPLACEMENTS = (
     ("pause(){this.source&&(this.source.stop(0),this.source.disconnect()),this.source=null}",
      'pause(){if(this.source){try{this.source.stop(0)}catch(t){if(t.name!=="InvalidStateError")throw t}this.source.disconnect()}this.source=null}'),
@@ -21,6 +21,8 @@ REPLACEMENTS = (
      "clearPlaybackRangeHighlight(){this.Ay=void 0,this.Dy=void 0,this.Oy(void 0,void 0)}"),
     ("e.bounds||(e.bounds=s.findBeat(e.beat)??void 0);const n=this.Qw?.getBeatStart(t.beat)",
      "e.bounds||(e.bounds=s.findBeat(e.beat)??void 0);if(!t.bounds||!e.bounds)return void this.playbackRangeHighlightChanged.trigger({});const n=this.Qw?.getBeatStart(t.beat)"),
+    ("this.shared.lastBeat===t.firstBeat||(!!this.shared.lastBeat.isBefore(t.firstBeat)||!!this.shared.lastBeat.isBefore(this.shared.firstBeat))",
+     "this.shared.lastBeat===t.firstBeat?this.bands.some(e=>e.info.effectId===t.info.effectId&&e.voice.bar.index<t.voice.bar.index):!!this.shared.lastBeat.isBefore(t.firstBeat)||!!this.shared.lastBeat.isBefore(this.shared.firstBeat)"),
 )
 
 

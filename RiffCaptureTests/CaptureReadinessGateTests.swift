@@ -2,6 +2,17 @@ import XCTest
 @testable import RiffCapture
 
 final class CaptureReadinessGateTests: XCTestCase {
+    func testAudioOnlyRequiresContinuousPCMAndDoesNotWaitForVideo() {
+        var gate = CaptureReadinessGate(mode: .audioOnly)
+        XCTAssertFalse(gate.isReady(at: 10))
+        for time in [10.0, 10.1, 10.2] { gate.recordAudio(frames: 110, pts: time, hostTime: time) }
+        XCTAssertTrue(gate.isReady(at: 10.2))
+        XCTAssertEqual(gate.videoFrames, 0)
+        XCTAssertNil(gate.stalledStream(at: 10.3))
+        XCTAssertFalse(gate.isReady(at: 12))
+        XCTAssertEqual(gate.stalledStream(at: 12), "音频输入")
+    }
+
     func testPreferredInputRequestDoesNotCountAsActualRoute() {
         let wait = CaptureRouteWait(generation: 2, inputUID: "USB", deadline: 13)
         XCTAssertEqual(wait.evaluate(generation: 2, actualInputUID: "built-in", now: 10), .waiting)

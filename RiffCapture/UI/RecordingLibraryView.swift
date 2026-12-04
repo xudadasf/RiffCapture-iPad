@@ -71,7 +71,7 @@ struct RecordingLibraryView: View {
             HStack(alignment: .top, spacing: 12) {
                 RecordingThumbnail(recording: recording)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("录制 \(recording.createdAt.formatted(date: .omitted, time: .standard))")
+                    Text("\(recording.mode == .audioOnly ? "录音" : "录制") \(recording.createdAt.formatted(date: .omitted, time: .standard))")
                         .font(.headline.monospacedDigit())
                     let day = recording.createdAt.formatted(date: .abbreviated, time: .omitted)
                     Text(recording.metadata.map { "\(day) · \(formattedDuration($0.duration))" } ?? day)
@@ -142,7 +142,7 @@ struct RecordingLibraryView: View {
                 if recording.editedURL != nil {
                     Button("回放原片", systemImage: "play.rectangle") { playback = Playback(url: output) }
                 }
-                ShareLink(item: output) { Label("分享原片 MP4", systemImage: "square.and.arrow.up") }
+                ShareLink(item: output) { Label(recording.mode == .audioOnly ? "分享录音 M4A" : "分享原片 MP4", systemImage: "square.and.arrow.up") }
             }
             if let trimmed = recording.trimmedURL {
                 if recording.outputURL != nil || recording.editedURL != nil {
@@ -170,7 +170,7 @@ struct RecordingLibraryView: View {
     private func statusWarning(for recording: RecordingEntry) -> String? {
         switch recording.status {
         case .complete: return nil
-        case .reviewNeeded: return "找到视频，但录制信息缺失或损坏。请先回放检查，并及时分享保存。"
+        case .reviewNeeded: return "找到录制文件，但录制信息缺失或损坏。请先回放检查，并及时分享保存。"
         case .unfinished:
             if recording.hasRemixSources { return "原片未合成，可用现有画面和音轨编辑导出。" }
             if recording.audioURL != nil || recording.videoURL != nil { return "录制未完成，可在更多操作中保存现有素材。" }
@@ -184,13 +184,13 @@ private struct RecordingThumbnail: View {
     @State private var frame: CGImage?
 
     var body: some View {
-        let sources = [recording.videoURL, recording.outputURL, recording.editedURL, recording.trimmedURL].compactMap { $0 }
+        let sources: [URL] = recording.mode == .audioOnly ? [] : [recording.videoURL, recording.outputURL, recording.editedURL, recording.trimmedURL].compactMap { $0 }
         ZStack {
             CapturePalette.raised
             if let frame {
                 Image(decorative: frame, scale: 1).resizable().scaledToFit()
             } else {
-                Image(systemName: recording.outputURL == nil ? "exclamationmark.triangle" : "film")
+                Image(systemName: recording.mode == .audioOnly ? "waveform" : (recording.outputURL == nil ? "exclamationmark.triangle" : "film"))
                     .font(.title3)
                     .foregroundStyle(recording.outputURL == nil ? Color.orange : CapturePalette.accent)
             }
@@ -227,77 +227,6 @@ private struct RecordingThumbnail: View {
             return try await generator.image(at: range.start).image
         } onCancel: {
             generator.cancelAllCGImageGeneration()
-        }
-    }
-}
-
-@MainActor
-private struct RecordingPlaybackView: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var player: AVPlayer
-    @State private var playbackError: String?
-    @State private var isVisible = false
-    @StateObject private var audio = PreviewAudioSession()
-    let url: URL
-
-    init(url: URL) {
-        self.url = url
-        _player = State(initialValue: AVPlayer(url: url))
-    }
-
-    var body: some View {
-        NavigationStack {
-            VideoPlayer(player: player)
-                .disabled(!audio.isActive)
-                .overlay {
-                    if !audio.isActive {
-                        Button("播放", systemImage: "play.fill") { play() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(audio.captureInUse)
-                    }
-                }
-                .navigationTitle("录制回放")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) { ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") } }
-                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-                }
-        }
-        .onAppear {
-            isVisible = true
-            play()
-        }
-        .onReceive(player.publisher(for: \.timeControlStatus, options: [.new]).receive(on: DispatchQueue.main)) { _ in
-            audio.endIfPaused()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { audio.end() }
-        }
-        .onDisappear {
-            isVisible = false
-            audio.end()
-        }
-        .alert("无法开始回放", isPresented: Binding(
-            get: { playbackError != nil },
-            set: { if !$0 { playbackError = nil } }
-        )) {
-            Button("知道了") { playbackError = nil }
-        } message: {
-            Text(playbackError ?? "")
-        }
-    }
-
-    private func play() {
-        guard isVisible, scenePhase == .active else { return }
-        do {
-            try audio.begin(player: player)
-            if let duration = player.currentItem?.duration, duration.isNumeric, player.currentTime() >= duration {
-                player.seek(to: .zero)
-            }
-            try audio.play()
-        } catch {
-            playbackError = error.localizedDescription
         }
     }
 }

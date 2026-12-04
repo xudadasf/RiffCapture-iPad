@@ -8,8 +8,13 @@ struct CaptureView: View {
     @StateObject private var capture = CaptureService()
     @StateObject private var library = RecordingLibrary()
     @State private var selectedSource: SourceChoice = .microphone
-    @State private var usesFrontCamera = false
+    private enum CameraChoice: String, CaseIterable {
+        case off = "关闭", rear = "后置", front = "前置"
+    }
+    @AppStorage("captureCameraChoice") private var cameraChoice = CameraChoice.rear
+    private var recordingMode: RecordingMode { cameraChoice == .off ? .audioOnly : .video }
     @State private var showsLibrary = false
+    @State private var reviewToShow: RecordingMetadata?
     @State private var showsAudioDiagnostics = false
     @State private var audioManuallyReleased = false
     @State private var lastAudioIssue: String?
@@ -24,7 +29,7 @@ struct CaptureView: View {
             switch self {
             case .source: return "音源"
             case .media: return "素材"
-            case .timing: return "节拍"
+            case .timing: return "节拍器"
             }
         }
     }
@@ -59,9 +64,10 @@ struct CaptureView: View {
     }
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             VStack(spacing: 8) {
-                cameraPanel
+                if recordingMode == .video { cameraPanel }
+                else { audioOnlyPanel.frame(maxHeight: score == nil ? .infinity : 54) }
                 ZStack {
                     RoundedRectangle(cornerRadius: 16)
                         .fill(CapturePalette.panel)
@@ -81,7 +87,7 @@ struct CaptureView: View {
                         .accessibilityIdentifier("capture.emptyScore")
                     }
                 }
-                .frame(height: 140)
+                .frame(height: score == nil ? 62 : (recordingMode == .video ? 224 : nil))
                 .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(CapturePalette.border).allowsHitTesting(false) }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("capture.scoreStrip")
@@ -89,7 +95,7 @@ struct CaptureView: View {
             controlPanel
                 .frame(width: 312)
         }
-        .padding(18)
+        .padding(12)
         .background(CapturePalette.canvas)
         .tint(CapturePalette.accent)
         .onAppear {
@@ -102,7 +108,15 @@ struct CaptureView: View {
             if !showsLibrary && !showsAudioDiagnostics && isIdle { preparePreview() }
         }
         .onChange(of: selectedSource) { _, _ in preparePreview() }
-        .onChange(of: usesFrontCamera) { _, _ in preparePreview() }
+        .onChange(of: cameraChoice) { _, _ in preparePreview() }
+        .onChange(of: library.pendingReview, initial: true) { _, review in
+            guard let review else { reviewToShow = nil; return }
+            capture.stopPreview {
+                if library.pendingReview?.id == review.id { reviewToShow = review }
+            }
+        }
+        .onChange(of: backingVolume) { _, _ in updateMonitorMix() }
+        .onChange(of: clickVolume) { _, _ in updateMonitorMix() }
         .onChange(of: capture.phase) { _, phase in
             if phase != .ready { isStartingRecording = false }
             if phase == .failed { lastAudioIssue = capture.statusMessage }
@@ -126,6 +140,9 @@ struct CaptureView: View {
                 preparePreview()
             }
         }
+        .sheet(item: $reviewToShow, onDismiss: preparePreview) { review in
+            RecordingReviewView(library: library, review: review)
+        }
         .sheet(isPresented: $showsLibrary, onDismiss: preparePreview) {
             RecordingLibraryView(library: library)
         }
@@ -146,6 +163,22 @@ struct CaptureView: View {
         } message: {
             Text(library.errorMessage ?? "")
         }
+    }
+
+    private var audioOnlyPanel: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "waveform").font(.title).foregroundStyle(CapturePalette.accent)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("仅录音").font(.headline)
+                Text("摄像头已关闭").font(.footnote).foregroundStyle(CapturePalette.secondaryText)
+            }
+            Spacer()
+            if isRecording { Text(formattedDuration(capture.elapsedSeconds)).font(.title.monospacedDigit()) }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(CapturePalette.panel, in: RoundedRectangle(cornerRadius: 16))
+        .accessibilityIdentifier("capture.audioOnly")
     }
 
     private var cameraPanel: some View {
@@ -202,6 +235,11 @@ struct CaptureView: View {
             HStack {
                 Text("录制").font(.title2.bold())
                 Spacer()
+                Button { showsAudioDiagnostics = true } label: {
+                    Image(systemName: "waveform.path.ecg").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("音频诊断")
+                .accessibilityIdentifier("capture.audioDiagnostics")
                 Button {
                     capture.stopPreview {
                         library.refresh()
@@ -239,23 +277,6 @@ struct CaptureView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(CapturePalette.raised, in: RoundedRectangle(cornerRadius: 8))
 
-            HStack {
-                Button { showsAudioDiagnostics = true } label: {
-                    Label("USB 音频诊断", systemImage: "waveform.path.ecg")
-                }
-                .accessibilityIdentifier("capture.audioDiagnostics")
-                Spacer()
-                Button("重新检测", action: redetectAudio)
-                    .disabled(isBusy)
-                    .accessibilityIdentifier("capture.redetectAudio")
-            }
-            .font(.footnote)
-            .frame(minHeight: 32)
-
-            HStack(spacing: 8) {
-                importControl(.score)
-                importControl(.backing)
-            }
             HStack(spacing: 2) {
                 ForEach(SettingsTab.allCases, id: \.self) { tab in
                     choice(tab.title, selected: settingsTab == tab) { settingsTab = tab }
@@ -269,10 +290,7 @@ struct CaptureView: View {
                     switch settingsTab {
                     case .source: sourceSettings
                     case .media:
-                        if score == nil && backing.selected == nil {
-                            Text("尚未选择谱面或伴奏")
-                                .font(.subheadline).foregroundStyle(CapturePalette.secondaryText)
-                        }
+                        HStack(spacing: 8) { importControl(.score); importControl(.backing) }
                         scoreSettings
                         backingSettings
                     case .timing: timingSettings
@@ -284,7 +302,6 @@ struct CaptureView: View {
             .id(settingsTab)
 
             Divider().overlay(CapturePalette.border)
-            metronomeControls
             recordButton
         }
         .padding(14)
@@ -302,7 +319,7 @@ struct CaptureView: View {
     private var statusTitle: String {
         if isCountingIn { return "预备拍" }
         if isRecording { return "正在录制" }
-        if isFinishing { return "正在保存" }
+        if isFinishing { return "正在整理录制" }
         if hasFailed { return "准备或采集中断" }
         if isIdle { return audioManuallyReleased ? "已手动暂停预览" : "等待准备" }
         if isPreparing { return capture.statusMessage }
@@ -376,10 +393,15 @@ struct CaptureView: View {
             }
             Text("摄像头").font(.subheadline.weight(.semibold)).padding(.top, 4)
             HStack(spacing: 4) {
-                choice("后置", selected: !usesFrontCamera) { usesFrontCamera = false }
-                choice("前置", selected: usesFrontCamera) { usesFrontCamera = true }
+                ForEach(CameraChoice.allCases, id: \.self) { camera in
+                    choice(camera.rawValue, selected: cameraChoice == camera) { cameraChoice = camera }
+                }
             }
             .disabled(isBusy)
+            if hasFailed || isIdle {
+                Button("重新检测", action: redetectAudio)
+                    .accessibilityIdentifier("capture.redetectAudio")
+            }
         }
     }
 
@@ -417,7 +439,7 @@ struct CaptureView: View {
             HStack(spacing: 10) {
                 if isFinishing { ProgressView().tint(CapturePalette.secondaryText) }
                 else { Image(systemName: isRecording || isCountingIn ? "stop.fill" : "record.circle") }
-                Text(isFinishing ? "正在保存…" : (isCountingIn ? "取消预备拍" : (isRecording ? "停止并保存" : "开始录制")))
+                Text(isFinishing ? "正在整理…" : (isCountingIn ? "取消预备拍" : (isRecording ? "停止录制" : "开始录制")))
                     .fontWeight(.semibold)
                 if isRecording {
                     Text(formattedDuration(capture.elapsedSeconds)).monospacedDigit()
@@ -505,7 +527,7 @@ struct CaptureView: View {
                     .font(.footnote).lineLimit(2)
                 Toggle("播放并录入成品", isOn: $backingEnabled).disabled(isBusy)
                 if backingEnabled {
-                    volumeControl("伴奏监听", value: $backingVolume)
+                    volumeControl("伴奏监听", value: $backingVolume, maximum: 2)
                     HStack {
                         Text("文件起点（秒）").font(.footnote)
                         TextField("0", value: $backingSourceStart, format: .number.precision(.fractionLength(0...2)))
@@ -527,6 +549,7 @@ struct CaptureView: View {
 
     private var timingSettings: some View {
         VStack(alignment: .leading, spacing: 10) {
+            metronomeControls
             Toggle("预备拍 · 一小节", isOn: Binding(get: { countInEnabled }, set: {
                 savedCountInBars = $0 ? 1 : 0
             }))
@@ -545,18 +568,20 @@ struct CaptureView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if countInEnabled || metronomeEnabled {
-                volumeControl("预备拍／节拍音量", value: $clickVolume)
+                volumeControl("预备拍／节拍监听", value: $clickVolume, maximum: 2)
             }
-            Text("预备拍结束后开始录制。节拍与谱音只用于监听。")
+            Text("预备拍结束后开始录制。节拍轨可在剪辑时单独调节。")
                 .font(.footnote).foregroundStyle(CapturePalette.secondaryText)
         }
     }
 
-    private func volumeControl(_ title: String, value: Binding<Double>) -> some View {
+    private func volumeControl(_ title: String, value: Binding<Double>, maximum: Double = 1) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("\(title) · \(Int(value.wrappedValue * 100))%")
                 .font(.footnote).monospacedDigit()
-            Slider(value: value, in: 0...1).frame(minHeight: 44).disabled(isBusy)
+            Slider(value: value, in: 0...maximum).frame(minHeight: 44)
+                .accessibilityLabel(title)
+                .disabled(maximum == 1 && isBusy)
         }
     }
 
@@ -593,8 +618,14 @@ struct CaptureView: View {
     }
 
     private func preparePreview() {
-        guard scenePhase == .active, !isBusy, !audioManuallyReleased else { return }
-        capture.startPreview(source: selectedSource.captureSource, camera: usesFrontCamera ? .front : .back)
+        guard scenePhase == .active, library.pendingReview == nil, !showsLibrary,
+              !isBusy, !audioManuallyReleased else { return }
+        capture.startPreview(source: selectedSource.captureSource, camera: cameraChoice == .front ? .front : .back,
+                             mode: recordingMode)
+    }
+
+    private func updateMonitorMix() {
+        capture.setMonitorMix(backing: Float(backingVolume), click: Float(clickVolume))
     }
 
     private func redetectAudio() {
@@ -659,7 +690,7 @@ struct CaptureView: View {
     private var hasFailed: Bool { if case .failed = capture.phase { return true }; return false }
     private var canRecord: Bool { if case .ready = capture.phase { return true }; return false }
     private var canStartRecording: Bool {
-        canRecord && importing == nil && (score == nil || (scoreState == .ready && preparedScore?.barsPerLine == barsPerLine))
+        canRecord && library.pendingReview == nil && importing == nil && (score == nil || (scoreState == .ready && preparedScore?.barsPerLine == barsPerLine))
     }
     private var isBusy: Bool { isRecording || isCountingIn || isFinishing || isPreparing || isStartingRecording || importing != nil }
     private var hasPreview: Bool { canRecord || isCountingIn || isRecording || isFinishing }

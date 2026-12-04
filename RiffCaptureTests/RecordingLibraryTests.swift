@@ -18,7 +18,7 @@ final class RecordingLibraryTests: XCTestCase {
         let library = RecordingLibrary(rootURL: directory)
         let folder = try library.createRecordingDirectory(inputName: "USB Interface", isUSBInput: true)
         let take = try makeTake(in: folder)
-        try library.save(take)
+        try approve(take, in: library)
 
         let reloaded = RecordingLibrary(rootURL: directory)
         let item = try XCTUnwrap(reloaded.recordings.first)
@@ -43,7 +43,7 @@ final class RecordingLibraryTests: XCTestCase {
     func testCorruptMetadataDoesNotHideOtherRecordingsOrOriginalFiles() throws {
         let library = RecordingLibrary(rootURL: directory)
         let good = try library.createRecordingDirectory(inputName: "USB", isUSBInput: true)
-        try library.save(makeTake(in: good))
+        try approve(makeTake(in: good), in: library)
         let damaged = try library.createRecordingDirectory(inputName: "Mic test", isUSBInput: false)
         _ = try makeTake(in: damaged)
         try Data("not-json".utf8).write(to: damaged.appendingPathComponent("take.json"))
@@ -77,7 +77,9 @@ final class RecordingLibraryTests: XCTestCase {
         let folder = try library.createRecordingDirectory(inputName: "USB", isUSBInput: true)
         let take = try makeTake(in: folder)
         try FileManager.default.removeItem(at: take.outputURL)
-        XCTAssertThrowsError(try library.save(take))
+        library.finishRecording(.success(take))
+        XCTAssertNil(library.pendingReview)
+        XCTAssertNotNil(library.errorMessage)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("take.json").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: take.audioURL.path))
     }
@@ -98,7 +100,7 @@ final class RecordingLibraryTests: XCTestCase {
     func testDeletingRecordingRemovesItsMaterialsAndPreservesOtherTakes() throws {
         let library = RecordingLibrary(rootURL: directory)
         let folder = try library.createRecordingDirectory(inputName: "USB", isUSBInput: true)
-        library.finishRecording(.success(try makeTake(in: folder)))
+        try approve(makeTake(in: folder), in: library)
         let trimmed = folder.appendingPathComponent(RecordingEntry.trimmedFilename)
         try Data([4, 5, 6]).write(to: trimmed)
         let other = try library.createRecordingDirectory(inputName: "Mic", isUSBInput: false)
@@ -116,7 +118,7 @@ final class RecordingLibraryTests: XCTestCase {
     func testOldMetadataWithoutPlaybackStillLoadsAndRetainsLegacyTrim() throws {
         let library = RecordingLibrary(rootURL: directory)
         let folder = try library.createRecordingDirectory(inputName: "USB", isUSBInput: true)
-        try library.save(makeTake(in: folder))
+        try approve(makeTake(in: folder), in: library)
         let metadataURL = folder.appendingPathComponent("take.json")
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: metadataURL)) as? [String: Any])
         json.removeValue(forKey: "playback")
@@ -140,7 +142,7 @@ final class RecordingLibraryTests: XCTestCase {
             backingSourceStartSeconds: 2, backingOffsetSeconds: -0.02, countInBars: 2,
             bpm: 95, beatsPerBar: 6, beatUnit: 8)
         try Data([1]).write(to: folder.appendingPathComponent("backing.caf"))
-        try library.save(take)
+        try approve(take, in: library)
         var item = try XCTUnwrap(RecordingLibrary(rootURL: directory).recordings.first)
         XCTAssertEqual(item.metadata?.playback, take.playback)
         XCTAssertTrue(item.hasRemixSources)
@@ -164,6 +166,37 @@ final class RecordingLibraryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: audio), Data([1, 2, 3]))
         XCTAssertNil(library.errorMessage)
         XCTAssertEqual(library.recordings.count, 1)
+    }
+
+    func testStoppedTakeSurvivesRelaunchUntilExplicitDecision() throws {
+        let first = RecordingLibrary(rootURL: directory)
+        let folder = try first.createRecordingDirectory(inputName: "USB", isUSBInput: true)
+        first.finishRecording(.success(try makeTake(in: folder)))
+        XCTAssertTrue(first.recordings.isEmpty)
+        let recovered = RecordingLibrary(rootURL: directory)
+        let review = try XCTUnwrap(recovered.pendingReview)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recovered.reviewOutput(review).path))
+        XCTAssertThrowsError(try recovered.resolveReview(id: UUID(), save: false))
+        try recovered.resolveReview(id: review.id, save: true)
+        XCTAssertNil(recovered.pendingReview)
+        XCTAssertEqual(recovered.recordings.map(\.id), [review.id])
+        XCTAssertThrowsError(try recovered.resolveReview(id: review.id, save: false))
+    }
+
+    func testDiscardOnlyDeletesReviewedTake() throws {
+        let lib = RecordingLibrary(rootURL: directory)
+        let kept = try lib.createRecordingDirectory(inputName: "USB", isUSBInput: true)
+        try approve(makeTake(in: kept), in: lib)
+        let drop = try lib.createRecordingDirectory(inputName: "USB", isUSBInput: true)
+        lib.finishRecording(.success(try makeTake(in: drop)))
+        try lib.resolveReview(id: XCTUnwrap(lib.pendingReview?.id), save: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: drop.path))
+        XCTAssertEqual(lib.recordings.map(\.directory), [kept])
+    }
+
+    private func approve(_ take: CapturedTake, in library: RecordingLibrary) throws {
+        library.finishRecording(.success(take))
+        try library.resolveReview(id: XCTUnwrap(library.pendingReview?.id), save: true)
     }
 
     private func makeTake(in folder: URL) throws -> CapturedTake {

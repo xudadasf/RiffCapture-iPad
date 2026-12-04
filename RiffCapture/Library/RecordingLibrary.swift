@@ -1,7 +1,7 @@
 import Foundation
 import Combine
 
-struct RecordingMetadata: Codable, Equatable {
+struct RecordingMetadata: Codable, Equatable, Identifiable {
     let id: UUID
     let createdAt: Date
     let duration: Double
@@ -10,6 +10,8 @@ struct RecordingMetadata: Codable, Equatable {
     let audioOffsetSeconds: Double
     let warning: String?
     var playback: RecordedPlayback? = nil
+    var recordingMode: RecordingMode? = nil
+    var mode: RecordingMode { recordingMode ?? .video }
 }
 
 struct RecordingEntry: Identifiable {
@@ -36,8 +38,10 @@ struct RecordingEntry: Identifiable {
     static let trimmedFilename = "trimmed.mp4"
     var trimDestination: URL { directory.appendingPathComponent(Self.trimmedFilename) }
 
+    var mode: RecordingMode { metadata?.mode ?? (outputURL?.pathExtension == "m4a" ? .audioOnly : .video) }
+
     var hasRemixSources: Bool {
-        guard metadata != nil, audioURL != nil, videoURL != nil else { return false }
+        guard metadata != nil, audioURL != nil, mode == .audioOnly || videoURL != nil else { return false }
         guard let playback = metadata?.playback, playback.backingFilename != nil else { return true }
         guard let url = try? playback.backingURL(in: directory),
               let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) else { return false }
@@ -47,6 +51,7 @@ struct RecordingEntry: Identifiable {
 
 final class RecordingLibrary: ObservableObject {
     @Published private(set) var recordings: [RecordingEntry] = []
+    @Published private(set) var pendingReview: RecordingMetadata?
     @Published var errorMessage: String?
 
     let rootURL: URL
@@ -87,7 +92,8 @@ final class RecordingLibrary: ObservableObject {
         switch result {
         case .success(let take):
             do {
-                try save(take)
+                let review = try metadata(for: take)
+                try encoder.encode(review).write(to: take.directory.appendingPathComponent("review.json"), options: .atomic)
             } catch {
                 markFailure(error)
                 errorMessage = "录制素材已保留，但记录保存失败：\(error.localizedDescription)"
@@ -104,24 +110,41 @@ final class RecordingLibrary: ObservableObject {
         refresh()
     }
 
-    func save(_ take: CapturedTake) throws {
+    private func metadata(for take: CapturedTake) throws -> RecordingMetadata {
         guard take.directory.deletingLastPathComponent().standardizedFileURL == rootURL.standardizedFileURL,
               let id = UUID(uuidString: take.directory.lastPathComponent),
               take.duration.isFinite, take.duration > 0, take.audioOffsetSeconds.isFinite,
-              nonemptyFile(in: take.directory, name: "recording.mp4") != nil,
+              nonemptyFile(in: take.directory, name: take.mode.outputFilename) != nil,
               nonemptyFile(in: take.directory, name: "guitar.caf") != nil,
-              nonemptyFile(in: take.directory, name: "video.mov") != nil else {
+              take.mode == .audioOnly || nonemptyFile(in: take.directory, name: "video.mov") != nil else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         let pendingURL = take.directory.appendingPathComponent("pending.json")
         let pending = decode(PendingRecording.self, at: pendingURL)
-        let metadata = RecordingMetadata(id: id, createdAt: pending?.createdAt ?? Date(),
+        return RecordingMetadata(id: id, createdAt: pending?.createdAt ?? Date(),
                                          duration: take.duration, inputName: take.inputName,
                                          isUSBInput: take.isUSBInput, audioOffsetSeconds: take.audioOffsetSeconds,
-                                         warning: take.warning, playback: take.playback)
-        try encoder.encode(metadata).write(to: take.directory.appendingPathComponent("take.json"), options: .atomic)
-        // A stale pending marker is harmless: readable completed metadata wins on reload.
-        try? files.removeItem(at: pendingURL)
+                                         warning: take.warning, playback: take.playback, recordingMode: take.mode)
+    }
+
+    func reviewOutput(_ review: RecordingMetadata) -> URL {
+        rootURL.appendingPathComponent(review.id.uuidString).appendingPathComponent(review.mode.outputFilename)
+    }
+
+    func resolveReview(id: UUID, save: Bool) throws {
+        let folder = rootURL.appendingPathComponent(id.uuidString, isDirectory: true)
+        let marker = folder.appendingPathComponent("review.json")
+        let committed = folder.appendingPathComponent("take.json")
+        guard pendingReview?.id == id, decode(RecordingMetadata.self, at: marker)?.id == id,
+              !files.fileExists(atPath: committed.path) else {
+            throw CaptureError.message("这条录制的状态已改变，请重新打开。")
+        }
+        if save {
+            try files.moveItem(at: marker, to: committed)
+            try? files.removeItem(at: folder.appendingPathComponent("pending.json"))
+        } else {
+            try files.removeItem(at: folder)
+        }
         refresh()
     }
 
@@ -138,6 +161,7 @@ final class RecordingLibrary: ObservableObject {
         do {
             let directories = try files.contentsOfDirectory(at: rootURL,
                 includingPropertiesForKeys: [.isDirectoryKey, .creationDateKey], options: .skipsHiddenFiles)
+            var reviews: [RecordingMetadata] = []
             recordings = directories.compactMap { directory in
                 guard let id = UUID(uuidString: directory.lastPathComponent),
                       let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .creationDateKey]),
@@ -148,7 +172,13 @@ final class RecordingLibrary: ObservableObject {
                     item.id == id && item.duration.isFinite && item.duration > 0 && item.audioOffsetSeconds.isFinite
                         ? item : nil
                 }
-                let output = nonemptyFile(in: directory, name: "recording.mp4")
+                if metadata == nil, let review = decode(RecordingMetadata.self, at: directory.appendingPathComponent("review.json")),
+                   review.id == id, nonemptyFile(in: directory, name: review.mode.outputFilename) != nil {
+                    reviews.append(review)
+                    return nil
+                }
+                let output = nonemptyFile(in: directory, name: metadata?.mode.outputFilename ?? "recording.mp4")
+                    ?? nonemptyFile(in: directory, name: "recording.m4a")
                 let status: RecordingEntry.Status = output == nil ? .unfinished : (metadata == nil ? .reviewNeeded : .complete)
                 return RecordingEntry(id: id, directory: directory,
                     createdAt: metadata?.createdAt ?? pending?.createdAt ?? values.creationDate ?? .distantPast,
@@ -156,12 +186,14 @@ final class RecordingLibrary: ObservableObject {
                     isUSBInput: metadata?.isUSBInput ?? pending?.isUSBInput ?? false,
                     status: status, outputURL: output,
                     trimmedURL: nonemptyFile(in: directory, name: RecordingEntry.trimmedFilename),
-                    editedURL: nonemptyFile(in: RecordingEdit.outputDirectory(in: directory), name: "edited.mp4")
+                    editedURL: nonemptyFile(in: RecordingEdit.outputDirectory(in: directory), name: output?.pathExtension == "m4a" ? "edited.m4a" : "edited.mp4")
                         ?? nonemptyFile(in: directory, name: "edited.mp4"),
                     audioURL: nonemptyFile(in: directory, name: "guitar.caf"),
                     videoURL: nonemptyFile(in: directory, name: "video.mov"),
                     warning: metadata?.warning ?? pending?.failureReason)
             }.sorted { $0.createdAt > $1.createdAt }
+            let next = reviews.min { $0.createdAt < $1.createdAt }
+            if pendingReview != next { pendingReview = next }
         } catch {
             errorMessage = "无法读取录制列表：\(error.localizedDescription)"
         }

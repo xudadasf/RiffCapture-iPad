@@ -189,6 +189,49 @@ final class USBInputMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.underrunFrames, 0)
     }
 
+    func testLiveCueFadersIndependentlyReachDoubleUnityAndRespectMetronomeMute() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func stem(_ name: String, left: Float, right: Float) throws -> URL {
+            let url = directory.appendingPathComponent(name)
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
+            pcm.frameLength = pcm.frameCapacity
+            let channels = try XCTUnwrap(pcm.floatChannelData)
+            channels[0].initialize(repeating: left, count: 48_000)
+            channels[1].initialize(repeating: right, count: 48_000)
+            try file.write(from: pcm)
+            return url
+        }
+        let backing = try stem("backing.caf", left: 0.1, right: 0)
+        let click = try stem("click.caf", left: 0, right: 0.125)
+        let engine = AVAudioEngine()
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        let transport = RecordingPlaybackEngine(engine: engine)
+        defer { transport.stop() }
+        try transport.prepare(RecordingPlaybackPlan(backingURL: backing, scoreClickURL: click,
+            countInEnabled: false, metronomeEnabled: true, backingVolume: 1, clickVolume: 1))
+        for case let player as AVAudioPlayerNode in engine.attachedNodes { player.play() }
+        let output = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        func check(_ left: Float, _ right: Float) throws {
+            // Mixer parameter changes ramp over a render quantum.
+            for _ in 0..<4 { XCTAssertEqual(try engine.renderOffline(512, to: output), .success) }
+            let channels = try XCTUnwrap(output.floatChannelData)
+            XCTAssertEqual(channels[0][500], left, accuracy: 0.002)
+            XCTAssertEqual(channels[1][500], right, accuracy: 0.002)
+        }
+        try check(0.1, 0.125)
+        transport.setMonitorMix(backing: 2, click: 0.5)
+        try check(0.2, 0.0625)
+        transport.setMonitorMix(backing: 0.25, click: 2)
+        try check(0.025, 0.25)
+        transport.setEnabled(metronome: false, scoreAudio: false)
+        transport.setMonitorMix(backing: 1, click: 2)
+        try check(0.1, 0)
+    }
+
     func testSwitchToHardwareMonitoringKeepsOnlyBackingInTheMixerAndContinuesCapturingDryUSB() throws {
         let rate = 48_000.0
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))

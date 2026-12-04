@@ -44,6 +44,11 @@ async function exportScoreOverlay(layout, send) {
         renderer.renderScore(api.score, [...visibleTracks]);
         if (renderError || !parts.length) throw renderError || new Error("没有可导出的谱图");
         const liveBars = api.boundsLookup.staffSystems[0].bars;
+        const rasterBounds = renderer.boundsLookup?.staffSystems[0]?.realBounds;
+        if (!(rasterBounds?.h > 0)) throw new Error("无法读取谱图高度");
+        // Font measurements can differ between SVG and canvas, especially with stacked techniques.
+        const engravingHeight = layout.bounds.h * layout.scale;
+        const verticalScale = engravingHeight / rasterBounds.h;
         const contentWidth = layout.bounds.w * layout.scale;
         const segments = overlaySegments(layout);
         const tiles = [];
@@ -62,8 +67,8 @@ async function exportScoreOverlay(layout, send) {
             canvas.height = Math.max(1, Math.round(layout.height * 2));
             const ctx = canvas.getContext("2d");
             ctx.scale(canvas.width / width, canvas.height / layout.height);
-            const top = (layout.height - layout.bounds.h * layout.scale) / 2 + (part.y - layout.bounds.y) * layout.scale;
-            ctx.drawImage(source, 0, top, width, part.height * layout.scale);
+            const top = (layout.height - engravingHeight) / 2 + (part.y - rasterBounds.y) * verticalScale;
+            ctx.drawImage(source, 0, top, width, part.height * verticalScale);
             const data = canvas.toDataURL("image/png");
             source.width = 0;
             part.renderResult = null;

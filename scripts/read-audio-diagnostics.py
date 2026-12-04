@@ -161,7 +161,9 @@ def summarize(entries, build):
             last_sample = None
             source = re.search(r"\bsource=(usb|builtInMicrophone)\b", event)
             requested_source = source[1] if source else None
-            preparation = {"timestamp": timestamp, "source": requested_source, "ready_at": None}
+            mode = re.search(r"\bmode=(video|audioOnly)\b", event)
+            preparation = {"timestamp": timestamp, "source": requested_source, "ready_at": None,
+                           "recording_mode": mode[1] if mode else "video"}
         if kind in ("capture.ready", "capture.samples"):
             last_sample = sample_stats(event, timestamp)
         elif kind == "capture.released":

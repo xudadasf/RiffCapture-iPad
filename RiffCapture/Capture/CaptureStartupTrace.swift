@@ -32,8 +32,9 @@ final class CaptureStartupTrace {
     private var firstVideoComplete = false
     private static let loggingQueue = DispatchQueue(label: "RiffCapture.startup-diagnostics", qos: .utility)
 
-    init(number: Int, lastAudioTime: Double?) {
+    init(number: Int, lastAudioTime: Double?, mode: RecordingMode = .video) {
         self.number = number
+        firstVideoComplete = mode == .audioOnly
         self.lastAudioTime = lastAudioTime
         points.reserveCapacity(18)
     }

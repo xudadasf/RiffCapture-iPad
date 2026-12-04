@@ -9,7 +9,7 @@ import XCTest
 final class CaptureScoreTests: XCTestCase {
     @MainActor
     func testEditingGPPreparesPerformedTilesWithoutSynthesizingAudio() async throws {
-        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "clock-and-rests", withExtension: "gp", subdirectory: "Fixtures"))
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "stacked-marks", withExtension: "gp", subdirectory: "Fixtures"))
         let score = try await CaptureScore.read(from: url)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let controller = try XCTUnwrap(scene.windows.first(where: { $0.isKeyWindow })?.rootViewController)
@@ -20,7 +20,7 @@ final class CaptureScoreTests: XCTestCase {
             isPlaying: false, state: Binding(get: { state }, set: { state = $0 }),
             prepared: Binding(get: { stems }, set: { stems = $0 }), onEditScore: { artwork = $0 }))
         controller.addChild(host)
-        host.view.frame = CGRect(x: 0, y: 0, width: 771, height: 140)
+        host.view.frame = CGRect(x: 0, y: 0, width: 771, height: 232)
         controller.view.addSubview(host.view)
         host.didMove(toParent: controller)
         defer {
@@ -36,6 +36,8 @@ final class CaptureScoreTests: XCTestCase {
         XCTAssertEqual(result.id, score.id)
         XCTAssertEqual(result.filename, url.lastPathComponent)
         XCTAssertNil(stems)
+        let web = try XCTUnwrap(findWebView(in: host.view))
+        try await assertMarksAndTiles(in: web, directory: result.directory)
         try assertOverlayRepeatsAndMoves(from: result.directory)
         try assertOverlayRepeatsAndMoves(from: result.directory, visibleBars: 2)
     }
@@ -58,7 +60,7 @@ final class CaptureScoreTests: XCTestCase {
         }
         let host = UIHostingController(rootView: scoreView(bars: 4))
         controller.addChild(host)
-        host.view.frame = CGRect(x: 0, y: 0, width: 771, height: 140)
+        host.view.frame = CGRect(x: 0, y: 0, width: 771, height: 232)
         controller.view.addSubview(host.view)
         host.didMove(toParent: controller)
         defer {
@@ -89,12 +91,13 @@ final class CaptureScoreTests: XCTestCase {
         let opening = try await geometry(forBar: 0, in: webView)
         try await assertLiveScoreStyle(in: webView)
         let fourBarAssets = stems.overlayDirectory
-        try assertFretInTile(from: fourBarAssets, geometry: opening)
+        try assertTileInk(from: fourBarAssets, in: CGRect(x: opening.thirdFretX - 4, y: opening.fretTop,
+                                                           width: 8, height: opening.fretHeight))
         XCTAssertTrue(opening.singleRowFits)
         XCTAssertGreaterThan(opening.lineWidth, opening.viewportWidth * 0.85)
         XCTAssertGreaterThan(opening.fretHeight, 16)
         XCTAssertGreaterThanOrEqual(opening.fretTop, 0)
-        XCTAssertLessThanOrEqual(opening.fretTop + opening.fretHeight, 140)
+        XCTAssertLessThanOrEqual(opening.fretTop + opening.fretHeight, host.view.bounds.height)
         let image: UIImage = try await withCheckedThrowingContinuation { continuation in
             webView.takeSnapshot(with: nil) { image, error in
                 if let image { continuation.resume(returning: image) }
@@ -132,6 +135,8 @@ final class CaptureScoreTests: XCTestCase {
             return try await self.geometry(forBar: bar, in: webView)
         }
         let note = try await position(1, bar: 0)
+        let singleCursor = try await javascriptFlag("document.querySelectorAll('.at-cursor-bar, .at-cursor-beat, .at-highlight').length === 0", in: webView)
+        XCTAssertTrue(singleCursor, "Only the app's playhead should overlay the playing score")
         XCTAssertEqual(note.cursorX, note.thirdFretX, accuracy: 5)
         let firstPass = try await position(2.2, bar: 1)
         // This four-beat rest must scroll even when the active beat has not changed.
@@ -232,7 +237,36 @@ final class CaptureScoreTests: XCTestCase {
         XCTAssertEqual(style.bottomInset, style.viewportHeight * 0.04, accuracy: 0.1)
     }
 
-    private func assertFretInTile(from directory: URL, geometry: ScoreGeometry) throws {
+    @MainActor
+    private func assertMarksAndTiles(in view: WKWebView, directory: URL) async throws {
+        // This test GP has a printed score plus tablature, with simultaneous text on the first beat.
+        let script = """
+            (() => {
+                const text = [...document.querySelectorAll('#score svg text')];
+                const labels = ['[A] Verse', 'Am7', 'P.M.', 'let the note ring', 'LetRing', 'H'];
+                if (!['\\uE050', '\\uE06D'].every(clef => text.some(node => node.textContent === clef))) return '[]';
+                return JSON.stringify(labels.map(label => {
+                    const r = text.find(node => node.textContent.trim() === label).getBoundingClientRect();
+                    return [r.x, r.y, r.width, r.height];
+                }));
+            })()
+            """
+        let result = try await view.evaluateJavaScript(script)
+        let json = try XCTUnwrap(result as? String)
+        let boxes = try JSONDecoder().decode([[Double]].self, from: Data(json.utf8))
+        XCTAssertEqual(boxes.count, 6, "The GP's standard notation, tablature and printed marks must all be present")
+        let rectangles = boxes.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+        for (index, rect) in rectangles.prefix(3).enumerated() {
+            for other in rectangles.prefix(index) {
+                XCTAssertFalse(rect.intersects(other), "Labels starting on the same beat must be readable independently")
+            }
+        }
+        for rect in rectangles {
+            try assertTileInk(from: directory, in: rect)
+        }
+    }
+
+    private func assertTileInk(from directory: URL, in rect: CGRect) throws {
         struct TileLayout: Decodable {
             struct Tile: Decodable { let file: String; let width: Double }
             let viewportHeight: Double
@@ -241,13 +275,10 @@ final class CaptureScoreTests: XCTestCase {
         let layout = try JSONDecoder().decode(TileLayout.self, from: Data(contentsOf: directory.appendingPathComponent("manifest.json")))
         let tile = try XCTUnwrap(layout.tiles.first)
         let image = try XCTUnwrap(UIImage(contentsOfFile: directory.appendingPathComponent(tile.file).path)?.cgImage)
-        // The third fret is measured in the live WKWebView. Sample the same glyph in the exported PNG.
+        // Sample the position measured in the live WKWebView in the separately rendered editing/export PNG.
         let sx = Double(image.width) / tile.width
         let sy = Double(image.height) / layout.viewportHeight
-        let rect = CGRect(x: (geometry.thirdFretX - 4) * sx,
-                          y: (geometry.fretTop - geometry.lineTop) * sy,
-                          width: 8 * sx, height: geometry.fretHeight * sy)
-        let glyph = try XCTUnwrap(image.cropping(to: rect.integral))
+        let glyph = try XCTUnwrap(image.cropping(to: rect.applying(CGAffineTransform(scaleX: sx, y: sy)).integral))
         let context = try XCTUnwrap(CGContext(data: nil, width: 12, height: 16, bitsPerComponent: 8, bytesPerRow: 48,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.draw(glyph, in: CGRect(x: 0, y: 0, width: 12, height: 16))
@@ -258,7 +289,7 @@ final class CaptureScoreTests: XCTestCase {
                 return rgba[i + 3] > 40 && rgba[i] < 130
             }
         }
-        XCTAssertGreaterThan(inkRows.count, 3, "Multiple rows of the live fret glyph must be engraved in the tile")
+        XCTAssertGreaterThan(inkRows.count, 3, "The same mark should be engraved in the export tile at \(rect)")
         XCTAssertTrue((0..<192).contains { rgba[4 * $0 + 3] < 20 }, "The engraving should retain transparent space")
     }
 

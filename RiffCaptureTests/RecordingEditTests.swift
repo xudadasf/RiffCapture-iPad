@@ -516,6 +516,7 @@ final class RecordingEditTests: XCTestCase {
             audioURL: take.appendingPathComponent("guitar.caf"), outputURL: take.appendingPathComponent("recording.mp4"),
             duration: duration, inputName: "USB", isUSBInput: true, audioOffsetSeconds: 0, warning: nil, playback: playback)))
 
+        try library.resolveReview(id: XCTUnwrap(library.pendingReview?.id), save: true)
         try await store.importTrack(from: directory.appendingPathComponent("replacement.caf"))
         let newSelection = try XCTUnwrap(store.selectedURL)
         XCTAssertNotEqual(try Data(contentsOf: newSelection), originalBytes)
@@ -531,6 +532,50 @@ final class RecordingEditTests: XCTestCase {
         let samples = try await decode(edited)
         XCTAssertGreaterThan(rms(samples, in: 1.2...1.3), 0.2, "Only the originally selected track has a tone here")
         XCTAssertLessThan(rms(samples, in: 1.45...1.55), 0.01)
+    }
+
+    func testAudioOnlyMixKeepsThreeSourcesIndependentDuringPreviewAndExport() async throws {
+        try makeAudio(name: "guitar.caf", frequency: 440, sounding: 0.1...0.3)
+        try makeAudio(name: "backing.caf", frequency: 880, sounding: 0.5...0.8)
+        try makeAudio(name: "metronome.caf", frequency: 1_600, sounding: 0.65...0.85)
+        var sources = playback
+        sources.metronomeFilename = "metronome.caf"
+        sources.metronomeOffsetSeconds = -0.1
+        _ = try await TakeExporter.export(directory: directory, audioOffsetSeconds: 0, playback: sources, mode: .audioOnly)
+        let original = directory.appendingPathComponent("recording.m4a")
+        let originalBytes = try Data(contentsOf: original)
+        let samples = try await decode(original)
+        XCTAssertGreaterThan(rms(samples, in: 0.16...0.24), 0.17)
+        XCTAssertLessThan(rms(samples, in: 0.60...0.70), 0.008, "The initial export omits the monitor click")
+
+        let edit = RecordingEdit(guitarGain: 0, backingGain: 0, metronomeGain: 0.5)
+        let preview = try await TakeExporter.composition(directory: directory, audioOffsetSeconds: 0,
+            playback: sources, edit: edit, mode: .audioOnly)
+        XCTAssertEqual(Set(preview.audioTracks.keys), [.guitar, .backing, .metronome])
+        let videoTracks = try await preview.asset.loadTracks(withMediaType: .video)
+        XCTAssertTrue(videoTracks.isEmpty)
+        let item = preview.playerItem()
+        for step in 0...100 {
+            var volume = edit
+            volume.metronomeGain = Double(step) / 100
+            XCTAssertFalse(volume.requiresNewComposition(comparedWith: edit))
+            item.audioMix = preview.audioMix(for: volume)
+            XCTAssertTrue(item.asset === preview.asset)
+        }
+        var shifted = edit
+        shifted.metronomeOffsetSeconds = 0.2
+        XCTAssertTrue(shifted.requiresNewComposition(comparedWith: edit))
+        try await TakeExporter.saveEdit(directory: directory, audioOffsetSeconds: 0,
+            playback: sources, edit: edit, mode: .audioOnly)
+        let output = RecordingEdit.outputDirectory(in: directory)
+        let edited = try await decode(output.appendingPathComponent("edited.m4a"))
+        XCTAssertLessThan(rms(edited, in: 0.16...0.24), 0.008)
+        XCTAssertLessThan(rms(edited, in: 1.16...1.24), 0.008)
+        XCTAssertEqual(rms(edited, in: 0.60...0.70), 0.4 * 0.5 / sqrt(2), accuracy: 0.015)
+        XCTAssertEqual(try JSONDecoder().decode(RecordingEdit.self, from: Data(contentsOf: output.appendingPathComponent("edit.json"))), edit)
+        XCTAssertEqual(try Data(contentsOf: original), originalBytes)
+        let baked = try await RecordingComposer.rendered(source: original, edit: RecordingEdit(), mode: .audioOnly)
+        XCTAssertEqual(Set(baked.audioTracks.keys), [.guitar], "A rendered M4A is one baked mix")
     }
 
     func testDefaultExportMixesOnlyRawInputAndBackingWithIndependentGains() async throws {

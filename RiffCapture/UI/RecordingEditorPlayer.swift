@@ -117,6 +117,8 @@ final class ScoreCanvas: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func configure(viewport: CGSize?, heightScale: CGFloat, placement: ScoreOverlayLayout, selected: Bool) {
+        guard isHidden != (viewport == nil) || self.viewport != viewport || self.heightScale != heightScale || modelPlacement != placement
+                || (startPlacement == nil && isSelected != selected) else { return }
         self.viewport = viewport
         self.heightScale = heightScale
         isHidden = viewport == nil

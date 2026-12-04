@@ -15,14 +15,13 @@ const api = new alphaTab.AlphaTabApi(scoreElement, {
         elements: {
             scoreTitle: false, scoreSubTitle: false, scoreArtist: false, scoreAlbum: false,
             scoreWords: false, scoreMusic: false, scoreWordsAndMusic: false,
-            scoreCopyright: false, chordDiagrams: false
+            scoreCopyright: false
         }
     },
     player: {
         playerMode: alphaTab.PlayerMode.EnabledExternalMedia,
         scrollElement: "#viewport", scrollMode: alphaTab.ScrollMode.Off,
-        enableCursor: true, enableAnimatedBeatCursor: false,
-        enableElementHighlighting: true, enableUserInteraction: false
+        enableCursor: false, enableElementHighlighting: false, enableUserInteraction: false
     }
 });
 
@@ -32,7 +31,6 @@ let preparedMetadata = null;
 let completing = false;
 let prepared = false;
 let barsPerLine = 4;
-let currentBar = 0;
 let lastPosition = 0;
 let lastPlayableTime = 0;
 let activeExporter = null;
@@ -105,7 +103,7 @@ function layoutStrip() {
     }
     line.style.width = "100%";
     line.style.height = `${system.realBounds.h * scale + 2}px`;
-    drawPosition(api.tickPosition, false);
+    drawPosition(api.tickPosition);
     completePreparation();
 }
 
@@ -118,10 +116,10 @@ function beatGeometry(lookup, hit) {
     // On a repeat or a jump, read to the outgoing bar line before landing on the destination.
     const forward = (nextBar === bar.index || nextBar === bar.index + 1) && next.onNotesX >= beat.onNotesX;
     const end = forward ? next.onNotesX : bar.realBounds.x + bar.realBounds.w;
-    return { bar: bar.index, start: beat.onNotesX, end };
+    return { start: beat.onNotesX, end };
 }
 
-function drawPosition(tick, smooth) {
+function drawPosition(tick) {
     if (!strip) return;
     const hit = api.tickCache?.findBeat(visibleTracks, tick, previousBeat);
     const geometry = beatGeometry(api.boundsLookup, hit);
@@ -132,13 +130,12 @@ function drawPosition(tick, smooth) {
     const followX = Math.max(bounds.x, Math.min(bounds.x + bounds.w - width / scale,
         noteX - width * 0.30 / scale));
     const scrollX = lastPosition === 0 ? bounds.x : followX;
-    const continuous = previousBeat && (geometry.bar === currentBar || geometry.bar === currentBar + 1)
-        && !(hit.masterBar !== previousBeat.masterBar && geometry.bar === currentBar);
-    line.classList.toggle("tracking", Boolean(smooth && continuous));
-    scoreElement.style.transform = `scale(${scale}) translate(${-scrollX}px, ${1 / scale - bounds.y}px)`;
-    playhead.style.transform = `translateX(${Math.min(width - 3, Math.max(0, (noteX - scrollX) * scale - 1.5))}px)`;
+    // Snap both to the same display pixel without interpolating across seeks or repeats.
+    const snap = x => Math.round(x * devicePixelRatio) / devicePixelRatio;
+    const offset = snap(-scrollX * scale);
+    scoreElement.style.transform = `translate(${offset}px, ${snap(1 - bounds.y * scale)}px) scale(${scale})`;
+    playhead.style.transform = `translateX(${snap(Math.min(width - 3, Math.max(0, noteX * scale + offset - 1.5)))}px)`;
     previousBeat = hit;
-    currentBar = geometry.bar;
 }
 
 function invalidateStrip() {
@@ -253,7 +250,6 @@ window.loadCaptureScore = (scoreBase64, soundFontBase64, count, token) => {
     prepared = false;
     completing = false;
     preparedMetadata = null;
-    currentBar = 0;
     lastPosition = 0;
     window.setBarsPerLine(count);
     const score = alphaTab.importer.ScoreLoader.loadScoreFromBytes(decode(scoreBase64));
@@ -277,8 +273,6 @@ window.loadCaptureScore = (scoreBase64, soundFontBase64, count, token) => {
     score.stylesheet.perTrackMultiBarRest?.delete(track.index);
     // Export uses the score's original tempo map; GP backing-track offsets must not remap the cursor.
     for (const bar of score.masterBars) bar.syncPoints = undefined;
-    api.settings.display.staveProfile = track.staves.some(staff => staff.showTablature)
-        ? alphaTab.StaveProfile.Tab : alphaTab.StaveProfile.Score;
     api.updateSettings();
     api.renderScore(score, [track.index]);
     (async () => {
@@ -305,9 +299,8 @@ function resetPosition() {
     if (api.playerState === alphaTab.synth.PlayerState.Playing) api.pause();
     api.timePosition = 0;
     lastPosition = 0;
-    currentBar = 0;
     previousBeat = null;
-    drawPosition(0, false);
+    drawPosition(0);
 }
 
 window.followCaptureTime = (seconds, isPlaying) => {
@@ -324,7 +317,7 @@ window.followCaptureTime = (seconds, isPlaying) => {
     if (delta < 0) api.timePosition = position;
     api.player.output.updatePosition(position);
     lastPosition = position;
-    drawPosition(api.tickPosition, delta > 0 && delta < 120);
+    drawPosition(api.tickPosition);
 };
 
 window.cancelCaptureScore = () => {

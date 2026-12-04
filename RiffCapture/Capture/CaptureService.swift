@@ -62,6 +62,7 @@ final class CaptureService: NSObject, ObservableObject {
     private var lastStatsLog: Double = 0
     private var captureLease: UUID?
     private var previewRequest: (source: CaptureAudioSource, camera: AVCaptureDevice.Position)?
+    private var previewMode: RecordingMode = .video // controlQueue
     private var audioInterrupted = false
     private var captureInterrupted = false
     private var recoveryPending = false
@@ -97,7 +98,7 @@ final class CaptureService: NSObject, ObservableObject {
         observations.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] _ in
             self?.controlQueue.async { [weak self] in
                 self?.captureInterrupted = true
-                self?.interruptOnQueue("摄像头暂时不可用，录制已停止。")
+                self?.interruptOnQueue("采集设备暂时不可用，录制已停止。")
             }
         })
         observations.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
@@ -110,7 +111,7 @@ final class CaptureService: NSObject, ObservableObject {
             let error = note.userInfo?[AVCaptureSessionErrorKey] as? Error
             self?.controlQueue.async { [weak self] in
                 AudioDiagnostics.shared.record("capture.runtimeError", error: error)
-                self?.interruptOnQueue(error?.localizedDescription ?? "摄像头运行异常，已停止录制。")
+                self?.interruptOnQueue(error?.localizedDescription ?? "采集设备运行异常，已停止录制。")
                 self?.requestPreviewRecovery()
             }
         })
@@ -159,15 +160,18 @@ final class CaptureService: NSObject, ObservableObject {
         }
     }
 
-    func startPreview(source: CaptureAudioSource = .builtInMicrophone, camera: AVCaptureDevice.Position = .back) {
+    func startPreview(source: CaptureAudioSource = .builtInMicrophone, camera: AVCaptureDevice.Position = .back,
+                      mode: RecordingMode = .video) {
         controlQueue.async { [self] in
             guard controlPhase != .countingIn, controlPhase != .recording, controlPhase != .finishing else { return }
+            let modeChanged = previewMode != mode
             previewRequest = (source, camera)
+            previewMode = mode
             wantsPreview = true
             // A background interruption may never send an ended notification.
             // A fresh foreground/user request checks the hardware again.
             audioInterrupted = false
-            captureInterrupted = session.isInterrupted
+            captureInterrupted = !modeChanged && session.isInterrupted
             automaticRecoveryUsed = false
             recoveryPending = false
             beginPreview(source: source, camera: camera)
@@ -178,22 +182,23 @@ final class CaptureService: NSObject, ObservableObject {
         generation += 1
         let attempt = generation
         stopSession()
-        publish(.preparing, "正在检查相机与麦克风权限…")
-        AudioDiagnostics.shared.record("capture.prepare generation=\(attempt) source=\(source.rawValue)")
+        let mode = previewMode
+        publish(.preparing, mode == .video ? "正在检查相机与麦克风权限…" : "正在检查麦克风权限…")
+        AudioDiagnostics.shared.record("capture.prepare generation=\(attempt) source=\(source.rawValue) mode=\(mode.rawValue)")
         #if targetEnvironment(simulator)
-        guard source == .usb || AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: camera) != nil else {
+        guard mode == .audioOnly || source == .usb || AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: camera) != nil else {
             failPreparation("摄像头不可用。请在 iPad 真机上录制；模拟器可用于查看界面和测试文件合成。", generation: attempt)
             return
         }
         #endif
         Task { [weak self] in
-            let videoAllowed = await Self.permission(for: .video)
-            let audioAllowed = videoAllowed ? await Self.permission(for: .audio) : false
+            let permissions = await Self.permissions(for: mode, check: Self.permission(for:))
             self?.controlQueue.async { [weak self] in
                 guard let self, self.generation == attempt, self.wantsPreview else { return }
-                AudioDiagnostics.shared.record("capture.permissions camera=\(videoAllowed) audio=\(audioAllowed)")
-                guard videoAllowed && audioAllowed else {
-                    self.failPreparation("请在系统设置中允许 RiffCapture 使用摄像头和麦克风。", generation: attempt)
+                let cameraPermission = permissions.camera.map { String($0) } ?? "skipped"
+                AudioDiagnostics.shared.record("capture.permissions camera=\(cameraPermission) audio=\(permissions.audio)")
+                guard permissions.camera != false && permissions.audio else {
+                    self.failPreparation(mode == .video ? "请在系统设置中允许 RiffCapture 使用摄像头和麦克风。" : "请在系统设置中允许 RiffCapture 使用麦克风。", generation: attempt)
                     return
                 }
                 guard !self.audioInterrupted, !self.captureInterrupted else {
@@ -266,7 +271,7 @@ final class CaptureService: NSObject, ObservableObject {
         case .matched:
             routeWait = nil
             AudioDiagnostics.shared.record("capture.actualInputMatched")
-            publish(.preparing, "正在等待有效音频和摄像头画面…")
+            publish(.preparing, previewMode == .video ? "正在等待有效音频和摄像头画面…" : "正在等待有效音频采样…")
             frameDeadline = ProcessInfo.processInfo.systemUptime + 5
             startHealthTimer(generation: attempt)
         }
@@ -285,7 +290,7 @@ final class CaptureService: NSObject, ObservableObject {
     func startRecording(in directory: URL, plan requestedPlan: RecordingPlaybackPlan = .init()) {
         controlQueue.async { [self] in
             guard controlPhase == .ready, session.isRunning, let selectedInput else {
-                rejectStart("当前相机尚未就绪或录制仍在保存，请重新准备后再开始。")
+                rejectStart("采集尚未就绪或录制仍在保存，请重新准备后再开始。")
                 return
             }
             guard Self.signature() == routeSignature else {
@@ -295,7 +300,7 @@ final class CaptureService: NSObject, ObservableObject {
             }
             guard sampleQueue.sync(execute: { frameReadiness.isReady(at: ProcessInfo.processInfo.systemUptime) }) else {
                 interruptOnQueue("输入数据尚未稳定或已经停流，请重新准备后再录制。")
-                rejectStart("本次录制没有开始：尚未收到持续有效的音视频数据。")
+                rejectStart("本次录制没有开始：尚未收到持续有效的采集数据。")
                 requestPreviewRecovery()
                 return
             }
@@ -313,24 +318,26 @@ final class CaptureService: NSObject, ObservableObject {
                     backingFilename = destination.lastPathComponent
                     if plan.backingDisplayName == nil { plan.backingDisplayName = source.lastPathComponent }
                 }
-                if let source = plan.scoreOverlayURL {
+                if previewMode == .video, let source = plan.scoreOverlayURL {
                     takeSnapshots.append(try RecordingScoreOverlay.snapshot(source: source, in: directory))
                 }
                 let playback = RecordedPlayback(
                     backingFilename: backingFilename, backingDisplayName: plan.backingDisplayName,
                     backingSourceStartSeconds: plan.backingSourceStartSeconds, backingOffsetSeconds: 0,
                     countInBars: plan.countInEnabled ? 1 : 0, bpm: plan.bpm, beatsPerBar: plan.beatsPerBar, beatUnit: plan.beatUnit,
-                    scoreStartSeconds: plan.scoreOverlayURL == nil ? nil : 0
+                    scoreStartSeconds: previewMode == .video && plan.scoreOverlayURL != nil ? 0 : nil
                 )
                 let output = playbackEngine
                 try prepareOutput(output, plan: plan)
                 let formats = sampleQueue.sync { (captureAudioFormat?.format, captureVideoDimensions, sampleFaultQueued) }
-                guard let audioFormat = formats.0, let dimensions = formats.1, !formats.2 else {
+                let dimensions = formats.1
+                guard let audioFormat = formats.0, previewMode == .audioOnly || dimensions != nil, !formats.2 else {
                     throw CaptureError.message("播放准备过程中输入数据已中断，请重新准备音源。")
                 }
                 let usb = CaptureInputPolicy.isUSB(type: selectedInput.portType, name: selectedInput.portName)
                 let take = try TakeWriter(directory: directory, inputName: selectedInput.portName,
-                                          inputUID: selectedInput.uid, isUSBInput: usb, playback: playback)
+                                          inputUID: selectedInput.uid, isUSBInput: usb, playback: playback, mode: previewMode,
+                                          metronomePlan: plan)
                 preparingTake = take
                 if output.monitor != nil {
                     take.onStartupPhase = { [weak self] stage, edge in
@@ -346,7 +353,7 @@ final class CaptureService: NSObject, ObservableObject {
                 }
                 guard output.isRunning else { throw CaptureError.message("播放输出在录制准备期间停止，请重新准备。") }
                 guard let clock = session.synchronizationClock else {
-                    throw CaptureError.message("无法取得录制同步时钟，请重新准备相机。")
+                    throw CaptureError.message("无法取得录制同步时钟，请重新准备。")
                 }
                 let schedule = RecordingSchedule(plan: plan, countInDuration: output.countInDuration,
                                                  nowHostTime: RecordingSchedule.currentHostTime)
@@ -362,8 +369,8 @@ final class CaptureService: NSObject, ObservableObject {
                 try sampleQueue.sync {
                     guard !sampleFaultQueued, frameReadiness.isReady(at: ProcessInfo.processInfo.systemUptime),
                           captureAudioFormat?.format == audioFormat,
-                          captureVideoDimensions?.width == dimensions.width, captureVideoDimensions?.height == dimensions.height else {
-                        throw CaptureError.message("准备期间输入数据或画面尺寸已改变，请重新准备。")
+                          captureVideoDimensions?.width == dimensions?.width, captureVideoDimensions?.height == dimensions?.height else {
+                        throw CaptureError.message("准备期间采集格式或输入数据已改变，请重新准备。")
                     }
                     guard RecordingSchedule.currentHostTime < schedule.countInStartHostTime else {
                         throw CaptureError.message("录制准备超时，请再次开始。")
@@ -417,7 +424,7 @@ final class CaptureService: NSObject, ObservableObject {
         startupSequence += 1
         let sequence = startupSequence
         let trace = sampleQueue.sync {
-            let trace = CaptureStartupTrace(number: sequence, lastAudioTime: frameReadiness.lastAudioHostTime)
+            let trace = CaptureStartupTrace(number: sequence, lastAudioTime: frameReadiness.lastAudioHostTime, mode: frameReadiness.mode)
             startupTrace = trace
             trace.mark(.outputPrepare, .begin, monitor: monitorStream, pcmFrames: inputStats.frames)
             return trace
@@ -459,6 +466,10 @@ final class CaptureService: NSObject, ObservableObject {
         controlQueue.async { [weak self] in
             self?.playbackEngine.setEnabled(metronome: metronome, scoreAudio: scoreAudio)
         }
+    }
+
+    func setMonitorMix(backing: Float, click: Float) {
+        controlQueue.async { [weak self] in self?.playbackEngine.setMonitorMix(backing: backing, click: click) }
     }
 
     func setMonitorMode(_ mode: USBMonitorMode) {
@@ -567,6 +578,12 @@ final class CaptureService: NSObject, ObservableObject {
         }
     }
 
+    static func permissions(for mode: RecordingMode, check: (AVMediaType) async -> Bool) async -> (camera: Bool?, audio: Bool) {
+        let camera: Bool? = mode == .video ? await check(.video) : nil
+        let audio = camera == false ? false : await check(.audio)
+        return (camera, audio)
+    }
+
     private static func permission(for mediaType: AVMediaType) async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: mediaType) {
         case .authorized: return true
@@ -579,11 +596,9 @@ final class CaptureService: NSObject, ObservableObject {
         guard let input = selectedInput, captureLease != nil else {
             throw CaptureError.message("音频输入准备已失效，请重新准备。")
         }
-        guard let videoDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: camera),
-              let audioDevice = AVCaptureDevice.default(for: .audio) else {
-            throw CaptureError.message("摄像头或录音设备不可用。模拟器不能代替真机录制。")
+        guard let audioDevice = AVCaptureDevice.default(for: .audio) else {
+            throw CaptureError.message("当前录音设备不可用。")
         }
-        let cameraInput = try AVCaptureDeviceInput(device: videoDevice)
         let microphoneInput = try AVCaptureDeviceInput(device: audioDevice)
         session.beginConfiguration()
         do {
@@ -591,20 +606,24 @@ final class CaptureService: NSObject, ObservableObject {
             session.outputs.forEach(session.removeOutput)
             session.usesApplicationAudioSession = true
             session.automaticallyConfiguresApplicationAudioSession = false
-            if session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
-            guard session.canAddInput(cameraInput), session.canAddInput(microphoneInput) else {
-                throw CaptureError.message("无法同时使用摄像头和当前音频输入。")
+            if previewMode == .video {
+                guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: camera) else {
+                    throw CaptureError.message("摄像头不可用。")
+                }
+                let cameraInput = try AVCaptureDeviceInput(device: device)
+                if session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
+                guard session.canAddInput(cameraInput) else { throw CaptureError.message("无法添加摄像头。") }
+                session.addInput(cameraInput)
+                videoOutput.alwaysDiscardsLateVideoFrames = true
+                videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+                guard session.canAddOutput(videoOutput) else { throw CaptureError.message("无法建立画面采集通道。") }
+                session.addOutput(videoOutput)
+                videoOutput.setSampleBufferDelegate(self, queue: sampleQueue)
             }
-            session.addInput(cameraInput)
+            guard session.canAddInput(microphoneInput) else { throw CaptureError.message("无法添加当前录音设备。") }
             session.addInput(microphoneInput)
-            videoOutput.alwaysDiscardsLateVideoFrames = true
-            videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
-            guard session.canAddOutput(videoOutput), session.canAddOutput(audioOutput) else {
-                throw CaptureError.message("无法建立独立的音视频采集通道。")
-            }
-            session.addOutput(videoOutput)
+            guard session.canAddOutput(audioOutput) else { throw CaptureError.message("无法建立音频采集通道。") }
             session.addOutput(audioOutput)
-            videoOutput.setSampleBufferDelegate(self, queue: sampleQueue)
             audioOutput.setSampleBufferDelegate(self, queue: sampleQueue)
             if let connection = videoOutput.connection(with: .video) {
                 if connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
@@ -618,9 +637,9 @@ final class CaptureService: NSObject, ObservableObject {
             session.commitConfiguration()
             throw error
         }
-        guard let audioConnection = audioOutput.connection(with: .audio),
-              let videoConnection = videoOutput.connection(with: .video) else {
-            throw CaptureError.message("摄像头或音频采集连接没有建立。")
+        let videoConnection = videoOutput.connection(with: .video)
+        guard let audioConnection = audioOutput.connection(with: .audio), previewMode == .audioOnly || videoConnection != nil else {
+            throw CaptureError.message("采集连接没有建立。")
         }
         sampleQueue.sync {
             captureGeneration = attempt
@@ -631,13 +650,13 @@ final class CaptureService: NSObject, ObservableObject {
             captureAudioFormat = nil
             captureVideoDimensions = nil
             inputStats = AudioInputStats()
-            frameReadiness = CaptureReadinessGate()
+            frameReadiness = CaptureReadinessGate(mode: previewMode)
             sampleFaultQueued = false
             sampleInputVerified = false
         }
         session.startRunning()
         AudioDiagnostics.shared.record("capture.started generation=\(attempt) running=\(session.isRunning)")
-        guard session.isRunning else { throw CaptureError.message("摄像采集没有启动，请重新准备。") }
+        guard session.isRunning else { throw CaptureError.message("采集没有启动，请重新准备。") }
     }
 
     private static func signature() -> String {
@@ -690,7 +709,7 @@ final class CaptureService: NSObject, ObservableObject {
                 }
                 publish(.ready, usb ? "USB 输入已收到连续有效采样" : "内置麦克风测试 · 会录入环境声")
             } else if let frameDeadline, now >= frameDeadline {
-                failPreparation("采集已启动，但没有持续收到所选音源和摄像头的有效数据。请检查连接后重新准备。", generation: attempt)
+                failPreparation(previewMode == .audioOnly ? "没有持续收到所选音源的有效采样，请检查连接后重新准备。" : "采集已启动，但没有持续收到所选音源和摄像头的有效数据。请检查连接后重新准备。", generation: attempt)
             }
             return
         }
@@ -770,7 +789,7 @@ final class CaptureService: NSObject, ObservableObject {
             finishStartupTrace(.stopped)
         }
         stopPlayback()
-        publish(.finishing, "正在保存原始音轨并生成 MP4…")
+        publish(.finishing, previewMode == .video ? "正在整理音轨并生成 MP4…" : "正在整理音轨并生成 M4A…")
         AudioDiagnostics.shared.record("capture.finishRequested \(warning ?? "用户停止录制")")
         sampleQueue.async { [self] in
             guard let take = activeTake else { return }
@@ -785,7 +804,7 @@ final class CaptureService: NSObject, ObservableObject {
                     case .success(let take):
                         AudioDiagnostics.shared.record("capture.filesFinished duration=\(take.duration) USB=\(take.isUSBInput)")
                         next = self.wantsPreview && self.session.isRunning ? .ready : .idle
-                        message = warning ?? "录制已保存"
+                        message = warning ?? "录制已结束，等待保存"
                     case .failure(let error):
                         if let captureError = error as? CaptureError, case .cancelled = captureError {
                             AudioDiagnostics.shared.record("capture.recordCancelled")
@@ -963,7 +982,7 @@ extension CaptureService: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptur
                 if sampleInputVerified { failSampleStream("实际录音输入已经改变，已停止本次采集。", generation: attempt) }
                 else if captureAudioFormat != nil {
                     captureAudioFormat = nil
-                    frameReadiness = CaptureReadinessGate()
+                    frameReadiness = CaptureReadinessGate(mode: frameReadiness.mode)
                     resetUSBMeter()
                 }
                 return
@@ -985,7 +1004,7 @@ extension CaptureService: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptur
                         failSampleStream("输入 PCM 格式已改变，已停止本次采集。请重新准备。", generation: attempt)
                         return
                     }
-                    frameReadiness = CaptureReadinessGate()
+                    frameReadiness = CaptureReadinessGate(mode: frameReadiness.mode)
                     resetUSBMeter()
                 }
                 captureAudioFormat = (description, format)

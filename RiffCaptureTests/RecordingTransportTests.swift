@@ -133,6 +133,58 @@ final class RecordingTransportTests: XCTestCase {
         XCTAssertTrue((0..<Int(buffer.frameLength)).allSatisfy { abs(samples[$0] - 0.25) < 0.0001 })
     }
 
+    func testAudioOnlyProducesRealAudioWithoutVideoAndKeepsDryPCMAndClickSeparate() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let backing = directory.appendingPathComponent("backing.wav")
+        try writePulse(to: backing, sampleRate: 48_000, pulseStart: 0.20)
+        let plan = RecordingPlaybackPlan(backingURL: backing, countInEnabled: true)
+        let metadata = RecordedPlayback(backingFilename: "backing.wav", backingDisplayName: "Fixture",
+                                       backingSourceStartSeconds: 0, backingOffsetSeconds: 0,
+                                       countInBars: 1, bpm: 120, beatsPerBar: 4, beatUnit: 4)
+        let writer = try TakeWriter(directory: directory, inputName: "Test", inputUID: "fixture",
+                                    isUSBInput: true, playback: metadata, mode: .audioOnly, metronomePlan: plan)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        try writer.prepare(audioFormat: format, videoDimensions: nil)
+        writer.arm(at: CMTime(value: 1, timescale: 1))
+        try writer.append(videoSample(milliseconds: 1040), isVideo: true)
+        XCTAssertFalse(writer.hasSamples)
+        let values = Array(repeating: Float(0.8), count: 240) + Array(repeating: Float(0.125), count: 36_000)
+        try writer.append(audioSample(firstFrame: 47_760, count: values.count, values: values), isVideo: false)
+        let result: Result<CapturedTake, Error> = await withCheckedContinuation { continuation in
+            writer.finish(warning: nil) { continuation.resume(returning: $0) }
+        }
+        let take = try result.get()
+        XCTAssertEqual(take.mode, .audioOnly)
+        XCTAssertNil(take.videoURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("video.mov").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("recording.mp4").path))
+        XCTAssertEqual(take.outputURL.lastPathComponent, "recording.m4a")
+        let asset = AVURLAsset(url: take.outputURL)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(audioTracks.count, 1)
+        XCTAssertTrue(videoTracks.isEmpty)
+        XCTAssertEqual(take.duration, 0.75, accuracy: 0.002)
+        let dry = try AVAudioFile(forReading: take.audioURL)
+        XCTAssertEqual(dry.length, 36_000)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: dry.processingFormat, frameCapacity: 36_000))
+        try dry.read(into: buffer)
+        let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+        XCTAssertTrue((0..<36_000).allSatisfy { abs(samples[$0] - 0.125) < 0.00001 })
+        let click = try AVAudioFile(forReading: directory.appendingPathComponent(try XCTUnwrap(take.playback?.metronomeFilename)))
+        XCTAssertEqual(click.length, 36_000)
+        try click.read(into: buffer)
+        XCTAssertTrue((0..<1000).contains { abs(samples[$0]) > 0.2 })
+        XCTAssertTrue((24000..<25000).contains { abs(samples[$0]) > 0.1 })
+        XCTAssertEqual(samples[12_000], 0, accuracy: 0.00001)
+        let timingData = try Data(contentsOf: directory.appendingPathComponent("timing.json"))
+        let timing = try XCTUnwrap(JSONSerialization.jsonObject(with: timingData) as? [String: Any])
+        XCTAssertNil(timing["videoStartPTS"])
+        XCTAssertEqual(timing["mode"] as? String, "audioOnly")
+        XCTAssertEqual(try XCTUnwrap(timing["audioStartPTS"] as? Double), 1, accuracy: 1.0 / 48_000)
+    }
+
     func testCancellingPreparedWriterRemovesEmptyFilesAndAllowsRetry() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -147,6 +199,37 @@ final class RecordingTransportTests: XCTestCase {
         let retry = try TakeWriter(directory: directory, inputName: "Test", inputUID: "test", isUSBInput: true)
         try prepare(retry)
         try retry.discardUnusedFiles()
+    }
+
+    func testCancellingAudioOnlyCountInLeavesNoMediaOrClickFiles() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = try TakeWriter(directory: directory, inputName: "Test", inputUID: "fixture", isUSBInput: true,
+                                    mode: .audioOnly, metronomePlan: RecordingPlaybackPlan())
+        try writer.prepare(audioFormat: XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)), videoDimensions: nil)
+        writer.arm(at: CMTime(value: 5, timescale: 1))
+        try writer.append(audioSample(firstFrame: 0, count: 110, values: Array(repeating: 1, count: 110)), isVideo: false)
+        writer.stopAcceptingSamples()
+        try writer.discardUnusedFiles()
+        XCTAssertFalse(writer.hasSamples)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    func testSavedScoreClickUsesItsActualTimingAndRate() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("score-click.wav")
+        try writePulse(to: source, sampleRate: 44_100, pulseStart: 0.25)
+        try RecordingMetronome.saveTrack(in: directory, seconds: 0.5, plan: RecordingPlaybackPlan(scoreClickURL: source),
+                                        scoreClick: AVAudioFile(forReading: source))
+        let saved = try AVAudioFile(forReading: directory.appendingPathComponent("metronome.caf"))
+        XCTAssertEqual(saved.processingFormat.sampleRate, 44_100)
+        XCTAssertEqual(saved.length, 22_050)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: saved.processingFormat, frameCapacity: 22_050))
+        try saved.read(into: buffer)
+        let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+        XCTAssertEqual(samples[100], 0, accuracy: 0.00001)
+        XCTAssertEqual(samples[11_100], 0.2, accuracy: 0.00001)
     }
 
     func testPreparingRejectsOutputCreatedAfterInitializationAndPreservesItsContents() throws {
@@ -290,7 +373,7 @@ final class RecordingTransportTests: XCTestCase {
 
     func testInvalidSettingsCannotArmPlayback() {
         for plan in [RecordingPlaybackPlan(bpm: .nan), RecordingPlaybackPlan(beatUnit: 3),
-                     RecordingPlaybackPlan(backingVolume: 2)] {
+                     RecordingPlaybackPlan(backingVolume: 2.1), RecordingPlaybackPlan(clickVolume: .infinity)] {
             XCTAssertThrowsError(try plan.validate())
         }
     }
