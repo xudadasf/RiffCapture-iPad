@@ -183,6 +183,30 @@ final class RecordingLibraryTests: XCTestCase {
         XCTAssertThrowsError(try recovered.resolveReview(id: review.id, save: false))
     }
 
+    func testAudioOnlyReviewAndEditedM4AAreRecoveredWithoutVideoFiles() throws {
+        let library = RecordingLibrary(rootURL: directory)
+        let folder = try library.createRecordingDirectory(inputName: "USB", isUSBInput: true)
+        let raw = folder.appendingPathComponent("guitar.caf")
+        let mixed = folder.appendingPathComponent("recording.m4a")
+        for file in [raw, mixed] { try Data([1, 2]).write(to: file) }
+        let take = CapturedTake(directory: folder, videoURL: nil, audioURL: raw, outputURL: mixed, duration: 2,
+                                inputName: "USB", isUSBInput: true, audioOffsetSeconds: 0, warning: nil, mode: .audioOnly)
+        library.finishRecording(.success(take))
+        let review = try XCTUnwrap(library.pendingReview)
+        XCTAssertEqual(library.reviewOutput(review), mixed)
+        try library.resolveReview(id: review.id, save: true)
+        let edits = RecordingEdit.outputDirectory(in: folder)
+        try FileManager.default.createDirectory(at: edits, withIntermediateDirectories: true)
+        let edited = edits.appendingPathComponent("edited.m4a")
+        try Data([3]).write(to: edited)
+        let entry = try XCTUnwrap(RecordingLibrary(rootURL: directory).recordings.first)
+        XCTAssertEqual(entry.mode, .audioOnly)
+        XCTAssertNil(entry.videoURL)
+        XCTAssertTrue(entry.hasRemixSources)
+        XCTAssertEqual(entry.outputURL, mixed)
+        XCTAssertEqual(entry.editedURL, edited)
+    }
+
     func testDiscardOnlyDeletesReviewedTake() throws {
         let lib = RecordingLibrary(rootURL: directory)
         let kept = try lib.createRecordingDirectory(inputName: "USB", isUSBInput: true)

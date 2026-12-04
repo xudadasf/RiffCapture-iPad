@@ -75,7 +75,9 @@ function layoutStrip() {
     const readableScale = 1.12 - 0.04 * barsPerLine;
     const scale = Math.min((viewport.clientHeight - 2) / system.realBounds.h,
         Math.max(readableScale, viewport.clientWidth / targetWidth));
-    const minWidth = viewport.clientWidth / (barsShown * scale);
+    // A group brace before the first bar occupies part of the viewport when both staves are shown.
+    const braceWidth = system.bars[0].realBounds.x - system.realBounds.x;
+    const minWidth = (viewport.clientWidth / scale - braceWidth) / barsShown;
     if (Math.abs(minWidth - naturalLayout.minimumWidth) > 0.1) {
         naturalLayout.minimumWidth = minWidth;
         let needsRender = false;
