@@ -149,8 +149,16 @@ final class RecordingTransportTests: XCTestCase {
         writer.arm(at: CMTime(value: 1, timescale: 1))
         try writer.append(videoSample(milliseconds: 1040), isVideo: true)
         XCTAssertFalse(writer.hasSamples)
-        let values = Array(repeating: Float(0.8), count: 240) + Array(repeating: Float(0.125), count: 36_000)
-        try writer.append(audioSample(firstFrame: 47_760, count: values.count, values: values), isVideo: false)
+        // A varying, exactly representable signal exposes dropped, duplicated and misaligned frames.
+        let expected: [Float] = (0..<36_000).map { frame in
+            0.125 + Float((frame / 480 + frame % 31) % 128) / 512
+        }
+        let crossing = Array(repeating: Float(0.8), count: 240) + Array(expected.prefix(240))
+        try writer.append(audioSample(firstFrame: 47_760, count: 480, values: crossing), isVideo: false)
+        for start in stride(from: 240, to: expected.count, by: 480) {
+            let values = Array(expected[start..<min(start + 480, expected.count)])
+            try writer.append(audioSample(firstFrame: 48_000 + Int64(start), count: values.count, values: values), isVideo: false)
+        }
         let result: Result<CapturedTake, Error> = await withCheckedContinuation { continuation in
             writer.finish(warning: nil) { continuation.resume(returning: $0) }
         }
@@ -168,21 +176,35 @@ final class RecordingTransportTests: XCTestCase {
         XCTAssertEqual(take.duration, 0.75, accuracy: 0.002)
         let dry = try AVAudioFile(forReading: take.audioURL)
         XCTAssertEqual(dry.length, 36_000)
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: dry.processingFormat, frameCapacity: 36_000))
-        try dry.read(into: buffer)
-        let samples = try XCTUnwrap(buffer.floatChannelData?[0])
-        XCTAssertTrue((0..<36_000).allSatisfy { abs(samples[$0] - 0.125) < 0.00001 })
+        let samples = try readFirstChannelToEnd(dry)
+        XCTAssertEqual(samples.count, expected.count, "Decoded CAF frames; file declares \(dry.length)")
+        if let index = (0..<min(samples.count, expected.count)).first(where: { abs(samples[$0] - expected[$0]) >= 0.00001 || !samples[$0].isFinite }) {
+            XCTFail("First dry CAF mismatch at frame \(index) of \(samples.count): got \(samples[index]), expected \(expected[index]); format \(dry.fileFormat)")
+        }
         let click = try AVAudioFile(forReading: directory.appendingPathComponent(try XCTUnwrap(take.playback?.metronomeFilename)))
         XCTAssertEqual(click.length, 36_000)
-        try click.read(into: buffer)
-        XCTAssertTrue((0..<1000).contains { abs(samples[$0]) > 0.2 })
-        XCTAssertTrue((24000..<25000).contains { abs(samples[$0]) > 0.1 })
-        XCTAssertEqual(samples[12_000], 0, accuracy: 0.00001)
+        let clicks = try readFirstChannelToEnd(click)
+        guard clicks.count == expected.count else { return XCTFail("Decoded \(clicks.count) click frames; expected \(expected.count)") }
+        XCTAssertTrue(clicks[0..<1000].contains { abs($0) > 0.2 })
+        XCTAssertTrue(clicks[24000..<25000].contains { abs($0) > 0.1 })
+        XCTAssertEqual(clicks[12_000], 0, accuracy: 0.00001)
         let timingData = try Data(contentsOf: directory.appendingPathComponent("timing.json"))
         let timing = try XCTUnwrap(JSONSerialization.jsonObject(with: timingData) as? [String: Any])
         XCTAssertNil(timing["videoStartPTS"])
         XCTAssertEqual(timing["mode"] as? String, "audioOnly")
         XCTAssertEqual(try XCTUnwrap(timing["audioStartPTS"] as? Double), 1, accuracy: 1.0 / 48_000)
+    }
+
+    private func readFirstChannelToEnd(_ file: AVAudioFile) throws -> [Float] {
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1024))
+        var samples: [Float] = []
+        while file.framePosition < file.length {
+            try file.read(into: buffer, frameCount: buffer.frameCapacity)
+            guard buffer.frameLength > 0 else { break }
+            let channel = try XCTUnwrap(buffer.floatChannelData?[0])
+            samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+        }
+        return samples
     }
 
     func testCancellingPreparedWriterRemovesEmptyFilesAndAllowsRetry() throws {
