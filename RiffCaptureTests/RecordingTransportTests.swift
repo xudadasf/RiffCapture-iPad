@@ -134,6 +134,14 @@ final class RecordingTransportTests: XCTestCase {
     }
 
     func testAudioOnlyProducesRealAudioWithoutVideoAndKeepsDryPCMAndClickSeparate() async throws {
+        try await verifyAudioOnlyTake(callbackFrames: 480)
+    }
+
+    func testAudioOnlyKeepsAllSamplesFromOneLargeCrossingBuffer() async throws {
+        try await verifyAudioOnlyTake(callbackFrames: 36_240)
+    }
+
+    private func verifyAudioOnlyTake(callbackFrames: Int) async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let backing = directory.appendingPathComponent("backing.wav")
@@ -153,10 +161,11 @@ final class RecordingTransportTests: XCTestCase {
         let expected: [Float] = (0..<36_000).map { frame in
             0.125 + Float((frame / 480 + frame % 31) % 128) / 512
         }
-        let crossing = Array(repeating: Float(0.8), count: 240) + Array(expected.prefix(240))
-        try writer.append(audioSample(firstFrame: 47_760, count: 480, values: crossing), isVideo: false)
-        for start in stride(from: 240, to: expected.count, by: 480) {
-            let values = Array(expected[start..<min(start + 480, expected.count)])
+        let firstKept = callbackFrames - 240
+        let crossing = Array(repeating: Float(0.8), count: 240) + Array(expected.prefix(firstKept))
+        try writer.append(audioSample(firstFrame: 47_760, count: callbackFrames, values: crossing), isVideo: false)
+        for start in stride(from: firstKept, to: expected.count, by: callbackFrames) {
+            let values = Array(expected[start..<min(start + callbackFrames, expected.count)])
             try writer.append(audioSample(firstFrame: 48_000 + Int64(start), count: values.count, values: values), isVideo: false)
         }
         let result: Result<CapturedTake, Error> = await withCheckedContinuation { continuation in
