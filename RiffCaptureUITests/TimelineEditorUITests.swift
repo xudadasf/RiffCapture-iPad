@@ -2,6 +2,30 @@ import XCTest
 
 final class TimelineEditorUITests: XCTestCase {
     @MainActor
+    func testSaveAndCopyErrorReport() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launch()
+        let open = app.buttons["report.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 12))
+        open.tap()
+        app.buttons["report.close"].tap()
+        open.tap()
+        let field = app.descendants(matching: .any)["report.symptom"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("test observation")
+        app.buttons["report.save"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["report.saved"].firstMatch.waitForExistence(timeout: 5))
+        let copy = app.buttons["report.copy"]
+        copy.tap()
+        XCTAssertEqual(copy.label, "已复制")
+        app.buttons["report.close"].tap()
+        XCTAssertTrue(open.isHittable)
+    }
+
+    @MainActor
     func testMissingUSBInputHasCopyableDiagnosticsAndCannotRecord() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -47,17 +71,23 @@ final class TimelineEditorUITests: XCTestCase {
         app.buttons["audioDiagnostics.redetect"].tap()
         XCTAssertTrue(wait(for: missingInput, on: status, timeout: 30), status.label)
         app.buttons["audioDiagnostics.close"].tap()
-        let inputStatus = app.descendants(matching: .any)["capture.inputStatus"].firstMatch
-        XCTAssertTrue(wait(for: NSPredicate(format: "label CONTAINS '未检测到 USB 音频输入'"), on: inputStatus),
-                      "显示的输入状态：\(inputStatus.label)")
+        let inputStatus = app.staticTexts["capture.status"]
+        let missingUSB = NSPredicate(format: "label == '请连接 USB 声卡'")
+        XCTAssertTrue(wait(for: missingUSB, on: inputStatus), inputStatus.label)
+        let preview = app.descendants(matching: .any)["capture.preview"].firstMatch
+        XCTAssertFalse(preview.staticTexts.matching(missingUSB).firstMatch.exists)
         XCTAssertFalse(app.buttons["capture.record"].isEnabled)
         app.buttons["capture.tab.media"].tap()
+        XCTAssertTrue(app.buttons["capture.redetectAudio"].isHittable)
         XCTAssertTrue(meter.exists)
+        XCTAssertEqual(meter.value as? String, "等待 USB 输入采样")
         XCTAssertTrue(app.frame.contains(meter.frame))
         attachScreen("USB-input-meter-disconnected")
         app.buttons["capture.tab.source"].tap()
         app.buttons["麦克风测试"].tap()
         XCTAssertFalse(meter.exists)
+        let usbInputError = app.staticTexts.matching(missingUSB).firstMatch
+        XCTAssertTrue(wait(for: NSPredicate(format: "exists == false"), on: usbInputError))
     }
 
     @MainActor

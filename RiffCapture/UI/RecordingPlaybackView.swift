@@ -78,6 +78,12 @@ struct RecordingPlaybackView: View {
             .navigationTitle("录制回放")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    ErrorReportButton {
+                        AudioDiagnostics.shared.reportSnapshot(page: .playback)
+                            + "\n位置 \(formattedDuration(position)) / \(formattedDuration(duration)) · \(playing ? "播放中" : "已暂停")"
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("关闭") { audio.end(); dismiss() }.accessibilityIdentifier("playback.close")
                 }
@@ -118,6 +124,9 @@ struct RecordingPlaybackView: View {
                 player.seek(to: .zero)
             }
             try audio.play()
-        } catch { errorMessage = error.localizedDescription }
+        } catch {
+            AudioDiagnostics.shared.record("playback.failed", error: error)
+            errorMessage = error.localizedDescription
+        }
     }
 }

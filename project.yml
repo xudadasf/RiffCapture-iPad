@@ -29,8 +29,8 @@ targets:
         PRODUCT_NAME: RiffCapture
         SWIFT_OBJC_BRIDGING_HEADER: RiffCapture/Capture/RCMonitorFIFO.h
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: 0.10.0
-        CURRENT_PROJECT_VERSION: 19
+        MARKETING_VERSION: 0.10.1
+        CURRENT_PROJECT_VERSION: 20
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: RiffCapture
         INFOPLIST_KEY_NSCameraUsageDescription: 使用摄像头录制演奏视频。

@@ -21,14 +21,11 @@ struct USBInputMeterDisplay: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("输入电平").font(.caption.weight(.semibold))
-                Spacer(minLength: 0)
-                Text(reading.map { "峰值 " + decibels(max($0.leftPeakDB, $0.rightPeakDB ?? $0.leftPeakDB)) + " dBFS" }
-                     ?? "等待采样")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(CapturePalette.secondaryText)
-            }
+            Text(reading.map { "峰值 " + decibels(max($0.leftPeakDB, $0.rightPeakDB ?? $0.leftPeakDB)) + " dBFS" }
+                 ?? "— dBFS")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CapturePalette.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             lane(isMono ? "M" : "L", level: reading?.leftDB, peak: reading?.leftPeakDB)
             if !isMono { lane("R", level: reading?.rightDB, peak: reading?.rightPeakDB) }
             Canvas { context, size in
@@ -47,7 +44,7 @@ struct USBInputMeterDisplay: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("USB 输入电平")
         .accessibilityValue(Text(spokenLevels))
-        .accessibilityAddTraits(.updatesFrequently)
+        .accessibilityAddTraits(reading == nil ? [] : .updatesFrequently)
         .accessibilityIdentifier("capture.usbInputMeter")
     }
 

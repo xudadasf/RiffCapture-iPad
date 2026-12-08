@@ -15,6 +15,9 @@ from riffcapture_device import AuditError, registered_installation
 
 LOG_PATH = "/Library/Application Support/AudioDiagnostics/recent.json"
 MAX_LOG_BYTES = 1_048_576
+REPORT_DIR = "/Documents/错误报告"
+REPORT_NAME = re.compile(r"RiffCapture-([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z)-[0-9A-Fa-f]{8}\.txt")
+MAX_REPORT_BYTES = 65_536
 PORT_TYPES = {
     "MicrophoneBuiltIn": "builtIn", "USBAudio": "usb", "Speaker": "speaker",
     "Headphones": "headphones", "LineIn": "lineIn", "LineOut": "lineOut", "MicrophoneWired": "headsetMic",
@@ -242,7 +245,47 @@ async def read_log(afc):
     return json.loads(data)
 
 
-async def read(transport):
+async def read_latest_report(afc):
+    if (await afc.stat(REPORT_DIR))["st_ifmt"] != "S_IFDIR":
+        raise AuditError("Unexpected report directory type.")
+    candidates = []
+    for name in await afc.listdir(REPORT_DIR):
+        match = REPORT_NAME.fullmatch(name)
+        if match:
+            try:
+                timestamp = datetime.strptime(match[1], "%Y-%m-%dT%H-%M-%SZ")
+            except ValueError:
+                continue
+            candidates.append((timestamp, name))
+    if not candidates:
+        return {"status": "report_not_available"}
+
+    latest = max(candidates)[0]
+    same_second = []
+    for timestamp, name in candidates:
+        if timestamp == latest:
+            path = REPORT_DIR + "/" + name
+            info = await afc.stat(path)
+            if info["st_ifmt"] != "S_IFREG" or info["st_nlink"] != 1:
+                raise AuditError("Unexpected report file type.")
+            same_second.append((info["st_mtime"], path, info["st_size"]))
+    _, path, size = max(same_second)
+    if not 0 < size <= MAX_REPORT_BYTES:
+        raise AuditError("Invalid report file size.")
+    handle = await afc.fopen(path, "r")
+    try:
+        data = await afc.fread(handle, MAX_REPORT_BYTES + 1)
+    finally:
+        await afc.fclose(handle)
+    if len(data) != size:
+        raise AuditError("Report file changed while reading.")
+    text = data.decode("utf-8")
+    if not text.startswith("RiffCapture 错误报告\n") or "\x00" in text:
+        raise AuditError("Unexpected report format.")
+    return {"status": "report_available", "report": text}
+
+
+async def read(transport, latest_report=False):
     from pymobiledevice3.exceptions import AfcFileNotFoundError
     from pymobiledevice3.services.house_arrest import HouseArrestService
 
@@ -253,9 +296,11 @@ async def read(transport):
                   "build": str(app["CFBundleVersion"]), "profile_validated": True}
         async with await HouseArrestService.create(lockdown, bundle, documents_only=False) as afc:
             try:
+                if latest_report:
+                    return {**result, **await read_latest_report(afc)}
                 entries = await read_log(afc)
             except AfcFileNotFoundError:
-                return {**result, "status": "diagnostic_file_not_available"}
+                return {**result, "status": "report_not_available" if latest_report else "diagnostic_file_not_available"}
         return {**result, **summarize(entries, result["build"])}
 
 
@@ -263,11 +308,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transport", choices=["Network", "USB"], default="Network",
                         help="Use exactly this transport (default: Network).")
+    parser.add_argument("--latest-report", action="store_true", help="Read the latest saved error report.")
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)
     try:
-        result = asyncio.run(asyncio.wait_for(read(args.transport), 45))
-        print(json.dumps(result, indent=2))
+        result = asyncio.run(asyncio.wait_for(read(args.transport, args.latest_report), 45))
+        if args.latest_report:
+            sys.stdout.reconfigure(encoding="utf-8")
+        print(json.dumps(result, indent=2, ensure_ascii=not args.latest_report))
     except Exception as error:
         # OS errors may carry device IDs or filenames; keep only trusted messages or the exception class.
         print("diagnostic_error:", str(error) if isinstance(error, AuditError) else type(error).__name__, file=sys.stderr)

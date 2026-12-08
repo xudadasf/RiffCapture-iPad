@@ -3,6 +3,7 @@ import Combine
 import UIKit
 
 final class CaptureService: NSObject, ObservableObject {
+    static let missingUSBMessage = "未检测到 USB 音频输入，请检查声卡连接。"
     let session = AVCaptureSession()
     let usbInputMeter = USBInputMeter()
     @Published private(set) var phase: CapturePhase = .idle
@@ -251,7 +252,7 @@ final class CaptureService: NSObject, ObservableObject {
         } else if source == .usb && ports.contains(where: { $0.type == .headsetMic || $0.type == .lineIn }) {
             failPreparation("检测到有线输入，但无法确认为 USB 声卡。请查看音频诊断中的端口名称与类型。", generation: attempt)
         } else {
-            failPreparation(source == .usb ? "未检测到 USB 音频输入。请检查连接，或明确选择内置麦克风测试。" : "没有可用的内置麦克风。", generation: attempt)
+            failPreparation(source == .usb ? Self.missingUSBMessage : "没有可用的内置麦克风。", generation: attempt)
         }
     }
 
@@ -707,7 +708,7 @@ final class CaptureService: NSObject, ObservableObject {
                     self?.inputName = selectedInput.portName
                     self?.isUSBInput = usb
                 }
-                publish(.ready, usb ? "USB 输入已收到连续有效采样" : "内置麦克风测试 · 会录入环境声")
+                publish(.ready, "可以录制")
             } else if let frameDeadline, now >= frameDeadline {
                 failPreparation(previewMode == .audioOnly ? "没有持续收到所选音源的有效采样，请检查连接后重新准备。" : "采集已启动，但没有持续收到所选音源和摄像头的有效数据。请检查连接后重新准备。", generation: attempt)
             }

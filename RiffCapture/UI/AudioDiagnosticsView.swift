@@ -16,9 +16,6 @@ struct AudioDiagnosticsView: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                Text("切换 App 前可点「释放音频」，在日志中查看停用结果并复制诊断。返回后点「重新检测」恢复输入。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
                 HStack(spacing: 16) {
                     Button("重新检测", action: redetect)
                         .disabled(!canRedetect)

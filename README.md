@@ -4,6 +4,8 @@ RiffCapture 可以录演奏视频，也可以关闭摄像头只录音频。两�
 
 ## 录制与剪辑
 
+- 在录制、回放、录制列表或剪辑页点「报告错误」，即可记录当时的页面、版本、音频路由和近期诊断事件。可补充复现步骤，点「保存报告」后可复制或分享。报告也可在「文件 → 我的 iPad → RiffCapture → 错误报告」中找到。
+
 - 「音源 → 摄像头 → 关闭」只采集音频，成品为 M4A。选择前置或后置摄像头时导出 MP4。
 - 点停止后可以先回放。关闭回放会回到选择窗口，点「保存」才加入资料库，点「放弃」还要再次确认。若退出 App，下次打开仍可处理已经收尾的待确认录制。
 - 在「节拍器」设置录制节拍和预备拍。伴奏和节拍监听可调至 200%。在剪辑页选中演奏、伴奏或节拍轨，可以试听并单独调节整轨音量。
@@ -28,6 +30,8 @@ Windows、macOS 和 Linux 均可运行下列两项检查。第一项覆盖安装
 python -B -m unittest discover -s scripts -p 'test_*.py'
 node scripts/test-score-click.cjs
 ```
+
+在已登记这台 iPad 的 Windows 电脑上，运行 `python -B scripts/read-audio-diagnostics.py --transport Network --latest-report` 可通过 Wi-Fi 读取最近一次保存的错误报告。
 
 成功的主分支构建提供未签名的 arm64 IPA 和 `build-info.json`，其中记录源码提交、版本和 SHA-256。安装到真机需要在本地使用自己的 Apple 开发签名。 [构建与测试记录](https://github.com/xudadasf/RiffCapture-iPad/actions/workflows/ios.yml)
 

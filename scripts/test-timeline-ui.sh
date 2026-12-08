@@ -52,6 +52,14 @@ xcodebuild test -project RiffCapture.xcodeproj -scheme RiffCaptureTimelineUI \
 
 container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
 take="$container/Documents/Recordings/$fixture"
+python3 - "$container/Documents/错误报告" <<'PY'
+import sys
+from pathlib import Path
+reports = list(Path(sys.argv[1]).glob('*.txt'))
+assert len(reports) == 1, "One saved report was expected after cancelling the first draft"
+report = reports[0].read_text(encoding='utf-8')
+assert 'test observation' in report and 'RiffCapture' in report and '录制' in report
+PY
 cmp "$samples/timeline.mp4" "$take/recording.mp4"
 cmp "$samples/video.mov" "$take/video.mov"
 cmp "$samples/guitar.caf" "$take/guitar.caf"

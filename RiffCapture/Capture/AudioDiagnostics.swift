@@ -22,6 +22,8 @@ final class AudioDiagnostics {
     private let launch = UUID().uuidString
     private var entries: [Entry] = []
     private var persistenceIssue: String?
+    private let eventLock = NSLock()
+    private var reportEvents: [ErrorReportEvent] = []
 
     // A separate file and snapshot let tests exercise persistence without changing the live session.
     init(fileURL: URL?, maximumEntries: Int = 256, snapshot: @escaping () -> String = AudioDiagnostics.sessionSnapshot) {
@@ -36,6 +38,13 @@ final class AudioDiagnostics {
                 return
             }
             entries = Array(try JSONDecoder().decode([Entry].self, from: Data(contentsOf: fileURL)).suffix(self.maximumEntries))
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            for entry in entries {
+                if let date = formatter.date(from: entry.timestamp), date.timeIntervalSinceNow >= -86_400 {
+                    rememberShareableEvent(date: date, event: entry.event, state: entry.state, error: entry.error, earlierRun: true)
+                }
+            }
         } catch { persistenceIssue = "读取历史日志失败：\(error.localizedDescription)" }
     }
 
@@ -52,6 +61,7 @@ final class AudioDiagnostics {
         }
         let eventText = String(event.prefix(2048))
         let observedState = String(snapshot().prefix(6144))
+        rememberShareableEvent(date: now, event: eventText, state: observedState, error: errorText)
         queue.async { [self] in
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -60,6 +70,68 @@ final class AudioDiagnostics {
             if entries.count > maximumEntries { entries.removeFirst(entries.count - maximumEntries) }
             persist()
         }
+    }
+
+    private func rememberShareableEvent(date: Date, event: String, state: String, error: String?, earlierRun: Bool = false) {
+        guard let item = ErrorReportEvent(date: date, event: event, state: state, error: error, earlierRun: earlierRun) else { return }
+        eventLock.withLock {
+            if item.kind == "monitor.frames", reportEvents.last?.kind == item.kind { reportEvents.removeLast() }
+            reportEvents.append(item)
+            if reportEvents.count > 64 { reportEvents.removeFirst() }
+        }
+    }
+
+    /// Called only when opening the reporting sheet. The history lock never covers file or hardware I/O.
+    func reportSnapshot(page: ErrorReportPage, phase: CapturePhase? = nil, source: CaptureAudioSource? = nil,
+                        mode: RecordingMode? = nil, monitor: USBMonitorMode? = nil) -> String {
+        let now = Date()
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = .current
+        let time = DateFormatter()
+        time.locale = Locale(identifier: "en_US_POSIX")
+        time.dateFormat = "MM-dd HH:mm:ss"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        var lines = ["RiffCapture 错误报告", "版本　\(version)（\(build)）",
+                     "设备　\(ErrorReport.device) · iPadOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+                     "时间　\(formatter.string(from: now))", "入口　\(page.rawValue)"]
+        let phases: [CapturePhase: String] = [.idle: "空闲", .preparing: "准备中", .ready: "就绪", .countingIn: "预备拍",
+                                              .recording: "录制中", .finishing: "收尾中", .failed: "失败"]
+        var status: [String] = []
+        if let phase, let label = phases[phase] { status.append(label) }
+        if let source { status.append(source == .usb ? "USB 输入" : "内置麦克风") }
+        if let mode { status.append(mode == .video ? "视频" : "纯音频") }
+        if let monitor { status.append("监听 " + monitor.rawValue) }
+        if !status.isEmpty { lines.append("采集状态　" + status.joined(separator: " · ")) }
+        lines.append(ErrorReport.currentRoute())
+        let history = eventLock.withLock { reportEvents }
+            .filter { (0...86_400).contains(now.timeIntervalSince($0.date)) }
+            .sorted { $0.date < $1.date }
+        var selected = Array(history.indices.suffix(6))
+        let relevant = history.indices.last { i in
+            let event = history[i]
+            guard event.failure else { return false }
+            switch page {
+            case .editor: return event.kind.hasPrefix("editor.")
+            case .playback: return event.kind.hasPrefix("playback.") || event.kind.hasPrefix("audio.preview.")
+            default: return true
+            }
+        }
+        if let relevant, !selected.contains(relevant) { selected.insert(relevant, at: 0) }
+        lines += ["", "近期事件（24 小时内）"]
+        if selected.isEmpty { lines.append("没有相关记录") }
+        for i in selected {
+            let entry = history[i]
+            let earlier = entry.earlierRun ? "（先前运行）" : ""
+            lines.append("\(time.string(from: entry.date)) \(earlier)\(entry.text)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func shareableReport(snapshot: String, symptom: String) -> String {
+        let description = symptom.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1000)
+        return snapshot + "\n\n用户描述\n" + (description.isEmpty ? "未填写" : String(description))
     }
 
     /// Includes a freshly observed session separately from the immutable event snapshots.

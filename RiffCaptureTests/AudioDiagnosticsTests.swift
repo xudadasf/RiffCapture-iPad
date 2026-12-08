@@ -3,6 +3,53 @@ import XCTest
 @testable import RiffCapture
 
 final class AudioDiagnosticsTests: XCTestCase {
+    func testShareableSnapshotAllowsOnlyKnownEventsAndTypedDeviceInformation() {
+        let secretName = "Private Device Name"
+        let secretID = "Private-USB-UID-12345678"
+        let secretFile = "/Users/private/My Secret Song.gp"
+        let state = """
+        currentInputs=[{name=USB Audio CODEC, type=\(AVAudioSession.Port.headsetMic.rawValue), uid=\(secretID), channels=[1:\(secretName)]}]
+        currentOutputs=[{name=\(secretName), type=\(AVAudioSession.Port.headphones.rawValue), uid=\(secretID), channels=[]}]
+        """
+        let log = AudioDiagnostics(fileURL: nil, snapshot: { state })
+        log.record("capture.prepare generation=123 source=usb mode=audioOnly")
+        log.record("monitor.frames scheduled=440 dropped=110 underrun=220")
+        log.record("unknown.\(secretID) filename=\(secretFile)")
+        let failure = NSError(domain: secretName, code: -50, userInfo: [NSLocalizedDescriptionKey: secretFile])
+        log.record("capture.prepareFailed 未检测到 USB \(secretFile)", error: failure)
+        let snapshot = log.reportSnapshot(page: .recording, phase: .failed, source: .usb, mode: .audioOnly, monitor: .software)
+        for wanted in ["版本", "iPadOS", "时间", "入口　录制", "失败 · USB 输入 · 纯音频 · 监听 软件返听",
+                       "无 USB 输入", "USB（有线麦克风） → 有线耳机", "错误码 -50", "丢帧 110", "欠载帧 220"] {
+            XCTAssertTrue(snapshot.contains(wanted), wanted)
+        }
+        for unwanted in [secretName, secretID, secretFile, "channels=[", "uid=", "unknown.", "launch="] {
+            XCTAssertFalse(snapshot.contains(unwanted), unwanted)
+        }
+        log.record("editor.export.failed", error: failure)
+        let symptom = "导入示例.gp 后弹窗\n6/8 拍，第 00:12.5 秒"
+        let frozen = AudioDiagnostics.shareableReport(snapshot: snapshot, symptom: " \n" + symptom + " \n")
+        XCTAssertTrue(frozen.hasSuffix(symptom))
+        XCTAssertFalse(frozen.contains("编辑导出失败"))
+        XCTAssertTrue(log.reportSnapshot(page: .editor).contains("编辑导出失败"))
+        XCTAssertTrue(AudioDiagnostics.shareableReport(snapshot: snapshot, symptom: "  ").hasSuffix("未填写"))
+        let limit = String(repeating: "谱", count: 1000)
+        XCTAssertTrue(AudioDiagnostics.shareableReport(snapshot: snapshot, symptom: limit + "溢出").hasSuffix(limit))
+    }
+
+    func testShareableHistoryRestoresRecentRelevantFailureAndLimitsNoise() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("events.json")
+        let log = AudioDiagnostics(fileURL: file, snapshot: { "currentInputs=[]\ncurrentOutputs=[]" })
+        log.record("editor.export.failed", error: NSError(domain: "private", code: 17))
+        for _ in 0..<12 { log.record("capture.routeChanged") }
+        _ = log.report() // Flush persisted events before simulating a relaunch.
+        let restored = AudioDiagnostics(fileURL: file, snapshot: { "" }).reportSnapshot(page: .editor)
+        XCTAssertTrue(restored.contains("（先前运行）编辑导出失败"))
+        XCTAssertEqual(restored.components(separatedBy: "音频路由改变").count - 1, 6)
+        XCTAssertFalse(restored.contains("private"))
+    }
+
     func testEventKeepsCallTimeSnapshotAndPersistsAcrossInstances() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

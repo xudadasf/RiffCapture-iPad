@@ -189,6 +189,10 @@ struct RecordingTrimView: View {
                     .contentShape(Rectangle())
             }
             Spacer()
+            ErrorReportButton {
+                AudioDiagnostics.shared.reportSnapshot(page: .editor, mode: recording.mode)
+                    + "\n工具 \(tool.title) · 位置 \(Self.time(playhead)) · 导出中 \(isExporting ? "是" : "否")"
+            }
             Button(action: export) {
                 Text(isExporting ? "正在导出…" : "导出")
                     .frame(minWidth: 44, minHeight: 30)
@@ -513,7 +517,10 @@ struct RecordingTrimView: View {
                 rebuildPreview(debounce: false)
             }
         } catch is CancellationError { }
-        catch { errorMessage = error.localizedDescription }
+        catch {
+            AudioDiagnostics.shared.record("editor.prepare.failed", error: error)
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func seek(to seconds: Double, exact: Bool = true) {
@@ -585,6 +592,7 @@ struct RecordingTrimView: View {
             } catch is CancellationError { }
             catch {
                 guard !Task.isCancelled, isVisible, scenePhase == .active, previewGeneration == generation else { return }
+                AudioDiagnostics.shared.record("editor.preview.failed", error: error)
                 player.replaceCurrentItem(with: nil)
                 seekingItem = nil
                 pendingSeek = nil
@@ -613,7 +621,10 @@ struct RecordingTrimView: View {
                     importedDirectory: importedScore?.directory, mode: recording.mode)
                 dismiss()
             } catch is CancellationError { }
-            catch { errorMessage = error.localizedDescription }
+            catch {
+                AudioDiagnostics.shared.record("editor.export.failed", error: error)
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

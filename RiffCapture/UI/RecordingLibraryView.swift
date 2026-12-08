@@ -37,7 +37,12 @@ struct RecordingLibraryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(CapturePalette.canvas, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    ErrorReportButton { AudioDiagnostics.shared.reportSnapshot(page: .library) }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
             .sheet(item: $playback) { RecordingPlaybackView(url: $0.url) }
             .fullScreenCover(item: $trimTarget, onDismiss: library.refresh) { recording in
                 RecordingTrimView(recording: recording)

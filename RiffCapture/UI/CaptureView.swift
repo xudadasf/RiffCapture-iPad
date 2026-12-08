@@ -168,12 +168,8 @@ struct CaptureView: View {
     private var audioOnlyPanel: some View {
         HStack(spacing: 12) {
             Image(systemName: "waveform").font(.title).foregroundStyle(CapturePalette.accent)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("仅录音").font(.headline)
-                Text("摄像头已关闭").font(.footnote).foregroundStyle(CapturePalette.secondaryText)
-            }
+            Text("仅录音").font(.headline)
             Spacer()
-            if isRecording { Text(formattedDuration(capture.elapsedSeconds)).font(.title.monospacedDigit()) }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -187,32 +183,10 @@ struct CaptureView: View {
                 capture.setOrientation($0)
             }
             if hasFailed || isIdle {
-                VStack(spacing: 12) {
-                    Image(systemName: "video.slash")
-                        .font(.system(size: 34, weight: .light))
-                        .foregroundStyle(CapturePalette.secondaryText)
-                    Text(isIdle ? "预览已暂停" : "录制暂不可用")
-                        .font(.title3.weight(.semibold))
-                    if hasFailed {
-                        Text(previewIssue)
-                            .font(.subheadline)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(CapturePalette.secondaryText)
-                    }
-                    HStack {
-                        Button("重新准备", action: redetectAudio)
-                            .accessibilityIdentifier("capture.preparePreview")
-                        if capture.statusMessage.contains("系统设置") {
-                            Button("系统设置") {
-                                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                            }
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                }
-                .padding(24)
-                .frame(maxWidth: 400)
+                Image(systemName: "video.slash")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(CapturePalette.secondaryText)
+                    .accessibilityLabel("预览已暂停")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -224,6 +198,7 @@ struct CaptureView: View {
     }
 
     private var previewIssue: String {
+        if capture.statusMessage == CaptureService.missingUSBMessage { return "请连接 USB 声卡" }
         #if targetEnvironment(simulator)
         if capture.statusMessage.hasPrefix("摄像头不可用") { return "模拟器无法使用摄像头，可在 iPad 上开始录制。" }
         #endif
@@ -233,7 +208,11 @@ struct CaptureView: View {
     private var controlPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("录制").font(.title2.bold())
+                ErrorReportButton {
+                    AudioDiagnostics.shared.reportSnapshot(page: .recording, phase: capture.phase,
+                        source: selectedSource.captureSource, mode: recordingMode, monitor: capture.monitorMode)
+                        + "\n设置页 \(settingsTab.title) · 谱面 \(score == nil ? "无" : "有") · 预备拍 \(countInEnabled ? "开" : "关") · 节拍器 \(metronomeEnabled ? "开" : "关")"
+                }
                 Spacer()
                 Button { showsAudioDiagnostics = true } label: {
                     Image(systemName: "waveform.path.ecg").frame(width: 44, height: 44)
@@ -261,13 +240,28 @@ struct CaptureView: View {
                     Text(statusTitle).font(.subheadline.weight(.semibold))
                         .accessibilityIdentifier("capture.status")
                 }
-                Label(inputStatus, systemImage: hasPreview ? (capture.isUSBInput ? "cable.connector" : "mic") : "questionmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(CapturePalette.secondaryText)
-                    .lineLimit(2)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(inputStatus))
-                    .accessibilityIdentifier("capture.inputStatus")
+                if let inputStatus {
+                    Label(inputStatus, systemImage: capture.isUSBInput ? "cable.connector" : "mic")
+                        .font(.footnote)
+                        .foregroundStyle(CapturePalette.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(inputStatus))
+                        .accessibilityIdentifier("capture.inputStatus")
+                }
+                if hasFailed || isIdle {
+                    HStack {
+                        Button("重新检测", action: redetectAudio)
+                            .accessibilityIdentifier("capture.redetectAudio")
+                        if hasFailed && capture.statusMessage.contains("系统设置") {
+                            Button("系统设置") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                }
                 if selectedSource == .usb {
                     USBInputMeterView(meter: capture.usbInputMeter)
                         .padding(.top, 3)
@@ -320,20 +314,16 @@ struct CaptureView: View {
         if isCountingIn { return "预备拍" }
         if isRecording { return "正在录制" }
         if isFinishing { return "正在整理录制" }
-        if hasFailed { return "准备或采集中断" }
+        if hasFailed { return previewIssue }
         if isIdle { return audioManuallyReleased ? "已手动暂停预览" : "等待准备" }
         if isPreparing { return capture.statusMessage }
         if importing != nil { return "正在导入文件" }
         if canRecord && score != nil && !canStartRecording { return "谱面尚未就绪" }
-        if capture.statusMessage == "内置麦克风测试 · 会录入环境声" { return "可以录制" }
         return capture.statusMessage
     }
 
-    private var inputStatus: String {
-        if audioManuallyReleased { return "点重新检测以使用\(selectedSource.rawValue)" }
-        if hasFailed { return previewIssue }
-        guard hasPreview && !capture.inputName.isEmpty else { return "输入待确认 · \(selectedSource.rawValue)" }
-        return "\(capture.isUSBInput ? "USB" : "麦克风测试") · \(capture.inputName)"
+    private var inputStatus: String? {
+        !hasFailed && hasPreview && !capture.inputName.isEmpty ? capture.inputName : nil
     }
 
     private func selectFile(_ kind: ImportKind) {
@@ -346,17 +336,12 @@ struct CaptureView: View {
         let filename = isScore ? score?.filename : backing.selected?.displayName
         let title = isScore ? (filename == nil ? "导入谱面" : "更换谱面") : (filename == nil ? "导入伴奏" : "更换伴奏")
         return Button { selectFile(kind) } label: {
-            VStack(spacing: 1) {
-                Label(title, systemImage: isScore ? "music.note.list" : "waveform").font(.subheadline.weight(.medium))
-                if let filename {
-                    Text(filename).font(.caption).lineLimit(1).truncationMode(.middle)
-                        .foregroundStyle(CapturePalette.secondaryText)
-                }
-            }
-            .padding(.horizontal, 5)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(CapturePalette.raised, in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
+            Label(title, systemImage: isScore ? "music.note.list" : "waveform")
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 5)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(CapturePalette.raised, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(isBusy)
@@ -385,10 +370,7 @@ struct CaptureView: View {
                 }
             }
             .disabled(isBusy)
-            if selectedSource == .microphone {
-                Text("会录入环境声。使用耳机可避免把外放的伴奏和节拍录进原音轨。")
-                    .font(.footnote).foregroundStyle(CapturePalette.secondaryText)
-            } else {
+            if selectedSource == .usb {
                 usbMonitorSettings
             }
             Text("摄像头").font(.subheadline.weight(.semibold)).padding(.top, 4)
@@ -398,10 +380,6 @@ struct CaptureView: View {
                 }
             }
             .disabled(isBusy)
-            if hasFailed || isIdle {
-                Button("重新检测", action: redetectAudio)
-                    .accessibilityIdentifier("capture.redetectAudio")
-            }
         }
     }
 
@@ -414,17 +392,12 @@ struct CaptureView: View {
                 }
             }
             .disabled(!(canRecord || isRecording || isCountingIn) || isStartingRecording)
-            if capture.monitorMode == .hardware {
-                Text("UCA222 的 MONITOR ON 可直听吉他；这台声卡实测 ON 和 OFF 都能听到 iPad 播放声音。")
-                    .font(.footnote).foregroundStyle(CapturePalette.secondaryText)
-            } else if capture.monitorMode == .software {
+            if capture.monitorMode == .software {
                 Text("返听音量 \(Int((monitorVolume * 100).rounded()))%").monospacedDigit()
                 Slider(value: $monitorVolume, in: 0...1)
                     .frame(minHeight: 44)
                     .accessibilityLabel("吉他返听音量")
                     .onChange(of: monitorVolume) { _, value in capture.setMonitorGain(Float(value)) }
-                Text("耳机接声卡。比较软件返听时先用 MONITOR OFF，避免与硬件直听叠加；ON／OFF 不代表 iPad 播放声音的开关。")
-                    .font(.footnote).foregroundStyle(CapturePalette.secondaryText)
             }
             if !capture.monitorMessage.isEmpty {
                 Text(capture.monitorMessage).font(.footnote).foregroundStyle(CapturePalette.secondaryText)
@@ -492,7 +465,7 @@ struct CaptureView: View {
             .overlay {
                 switch scoreState {
                 case .loading:
-                    ProgressView("正在准备谱面与同步音频…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    ProgressView("正在准备谱面…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 case .failed(let message):
                     Text("无法播放谱子 · \(message)")
                         .font(.callout)
@@ -508,11 +481,7 @@ struct CaptureView: View {
 
     private var metronomeControls: some View {
         Toggle(isOn: $metronomeEnabled) {
-            VStack(alignment: .leading, spacing: 2) {
-                Label("录制节拍器", systemImage: "metronome").font(.subheadline.weight(.semibold))
-                Text(score == nil ? "\(metronomeBPM) BPM · \(beatsPerBar)/\(beatUnit)" : "跟随谱内节奏")
-                    .font(.caption.monospacedDigit()).foregroundStyle(CapturePalette.secondaryText)
-            }
+            Label("录制节拍器", systemImage: "metronome").font(.subheadline.weight(.semibold))
         }
         .frame(minHeight: 44)
         .disabled(isStartingRecording || isFinishing || isCountingIn)
@@ -570,8 +539,6 @@ struct CaptureView: View {
             if countInEnabled || metronomeEnabled {
                 volumeControl("预备拍／节拍监听", value: $clickVolume, maximum: 2)
             }
-            Text("预备拍结束后开始录制。节拍轨可在剪辑时单独调节。")
-                .font(.footnote).foregroundStyle(CapturePalette.secondaryText)
         }
     }
 
@@ -612,6 +579,7 @@ struct CaptureView: View {
                 return
             } catch {
                 let name = kind == .score ? "谱子" : "伴奏"
+                AudioDiagnostics.shared.record("ui.import.failed", error: error)
                 library.errorMessage = "无法导入\(name)：\(error.localizedDescription)"
             }
         }
@@ -677,6 +645,7 @@ struct CaptureView: View {
                 capture.startRecording(in: directory, plan: plan)
             } catch {
                 isStartingRecording = false
+                AudioDiagnostics.shared.record("ui.createRecording.failed", error: error)
                 library.errorMessage = "无法创建录制：\(error.localizedDescription)"
             }
         }

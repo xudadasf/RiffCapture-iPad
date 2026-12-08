@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import runpy
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 
 reader = runpy.run_path(str(Path(__file__).with_name("read-audio-diagnostics.py")))
@@ -10,6 +10,51 @@ summarize = reader["summarize"]
 
 
 class DiagnosticFileReaderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_latest_report_reads_only_one_saved_text_even_with_same_second_saves(self):
+        afc = AsyncMock()
+        directory = reader["REPORT_DIR"]
+        prefix = "RiffCapture-2026-12-08T12-30-00Z-"
+        earlier, latest = prefix + "DEADBEEF.txt", prefix + "01234567.txt"
+        afc.listdir.return_value = [latest, "recording.mp4", "../" + latest, earlier, latest + ".bak",
+                                    "RiffCapture-2026-12-99T00-00-00Z-00000000.txt",
+                                    "RiffCapture-2026-12-07T22-59-59Z-00000000.txt"]
+        body = "RiffCapture 错误报告\n入口　录制\n用户描述\n声音中断"
+        data = body.encode("utf-8")
+        info = {"st_ifmt": "S_IFREG", "st_nlink": 1, "st_size": len(data)}
+        afc.stat.side_effect = {directory: {"st_ifmt": "S_IFDIR"},
+                                directory + "/" + latest: {**info, "st_mtime": 2},
+                                directory + "/" + earlier: {**info, "st_mtime": 1}}.__getitem__
+        afc.fopen.return_value = 2
+        afc.fread.return_value = data
+        self.assertEqual(await reader["read_latest_report"](afc), {"status": "report_available", "report": body})
+        afc.listdir.assert_awaited_once_with(directory)
+        afc.fopen.assert_awaited_once_with(directory + "/" + latest, "r")
+        afc.fread.assert_awaited_once_with(2, reader["MAX_REPORT_BYTES"] + 1)
+        afc.fclose.assert_awaited_once_with(2)
+
+    async def test_no_report_and_invalid_latest_report_do_not_fall_back_to_other_files(self):
+        directory = reader["REPORT_DIR"]
+        path = directory + "/RiffCapture-2026-12-08T13-01-00Z-0011abcd.txt"
+        regular = {"st_ifmt": "S_IFREG", "st_nlink": 1, "st_mtime": 2, "st_size": 1}
+        cases = [(None, None), ({**regular, "st_ifmt": "S_IFLNK"}, None),
+                 ({**regular, "st_size": reader["MAX_REPORT_BYTES"] + 1}, None), (regular, b"\xff")]
+        for info, data in cases:
+            with self.subTest(info=info, data=data):
+                afc = AsyncMock()
+                afc.listdir.return_value = [] if info is None else [path.rsplit("/", 1)[1]]
+                afc.stat.side_effect = [{"st_ifmt": "S_IFDIR"}, info]
+                if info is None:
+                    self.assertEqual(await reader["read_latest_report"](afc), {"status": "report_not_available"})
+                elif data is None:
+                    with self.assertRaises(reader["AuditError"]):
+                        await reader["read_latest_report"](afc)
+                else:
+                    afc.fread.return_value = data
+                    with self.assertRaises(UnicodeDecodeError):
+                        await reader["read_latest_report"](afc)
+                    afc.fclose.assert_awaited_once()
+                self.assertEqual(afc.fopen.await_args_list, [] if data is None else [call(path, "r")])
+
     async def test_file_replaced_after_stat_is_read_from_one_handle(self):
         afc = AsyncMock()
         afc.stat.return_value = {"st_ifmt": "S_IFREG", "st_size": 2}
