@@ -21,7 +21,7 @@ concurrency:
 jobs:
   test-and-package:
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
@@ -36,7 +36,7 @@ jobs:
       - name: Select Xcode and generate project
         run: |
           sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
-          brew install xcodegen
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate
 
       - name: Test package verification

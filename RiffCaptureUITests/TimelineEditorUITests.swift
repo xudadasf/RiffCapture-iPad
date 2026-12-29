@@ -244,13 +244,19 @@ final class TimelineEditorUITests: XCTestCase {
         XCTAssertEqual(time.label, position)
         let hiddenTimeline = app.descendants(matching: .any)["timeline.surface"].firstMatch
         XCTAssertFalse(hiddenTimeline.exists && hiddenTimeline.isHittable)
-        strip.tap()
+        // The score tab already selected the strip. Drag at the visible handle centers
+        // without asking XCTest to scroll the fixed video canvas into view.
+        func centerPoint(_ element: XCUIElement) -> XCUICoordinate {
+            let frame = element.frame
+            return app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+        }
         let originalWidth = strip.frame.width
         for corner in ["topLeft", "bottomRight", "bottomLeft", "topRight"] {
             let handle = app.buttons["scoreOverlay.resize." + corner]
             XCTAssertTrue(handle.waitForExistence(timeout: 3))
             let before = strip.frame.width
-            let point = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let point = centerPoint(handle)
             let dx: CGFloat = corner.hasSuffix("Left") ? 45 : -45
             point.press(forDuration: 0.15, thenDragTo: point.withOffset(CGVector(dx: dx, dy: 0)))
             XCTAssertLessThan(strip.frame.width, before - 15)
@@ -270,12 +276,12 @@ final class TimelineEditorUITests: XCTestCase {
         XCTAssertTrue(wait(for: NSPredicate(format: "enabled == true"), on: app.buttons["timeline.play"]))
         XCTAssertEqual(strip.frame.width, reducedWidth, accuracy: 3)
         XCTAssertGreaterThan(strip.frame.height, originalStripHeight + 4)
-        let resizePoint = app.buttons["scoreOverlay.resize.topRight"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let resizePoint = centerPoint(app.buttons["scoreOverlay.resize.topRight"])
         resizePoint.press(forDuration: 0.15, thenDragTo: resizePoint.withOffset(CGVector(dx: 45, dy: 0)))
         XCTAssertGreaterThan(strip.frame.width, reducedWidth + 15)
         XCTAssertLessThan(strip.frame.width, originalWidth)
         XCTAssertEqual(visibleBars.label, "2")
-        let gripPoint = strip.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
+        let gripPoint = centerPoint(strip)
         let originalY = strip.frame.midY
         gripPoint.press(forDuration: 0.15, thenDragTo: gripPoint.withOffset(CGVector(dx: 0, dy: -85)))
         XCTAssertLessThan(strip.frame.midY, originalY - 40)
