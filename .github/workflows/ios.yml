@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   test-and-package:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
