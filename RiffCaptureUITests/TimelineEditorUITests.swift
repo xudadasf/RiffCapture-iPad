@@ -91,6 +91,38 @@ final class TimelineEditorUITests: XCTestCase {
     }
 
     @MainActor
+    func testTempoPadValidatesAndRemembersBPM() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launch()
+        let timing = app.buttons["capture.tab.timing"]
+        XCTAssertTrue(timing.waitForExistence(timeout: 12))
+        timing.tap()
+        let tempo = app.buttons["capture.tempo"]
+        XCTAssertTrue(wait(for: NSPredicate(format: "enabled == true"), on: tempo))
+        tempo.tap()
+        let confirm = app.buttons["capture.tempo.confirm"]
+        app.buttons["capture.tempo.3"].tap()
+        XCTAssertFalse(confirm.isEnabled)
+        app.buttons["capture.tempo.0"].tap()
+        XCTAssertTrue(confirm.isEnabled)
+        app.buttons["capture.tempo.1"].tap()
+        XCTAssertFalse(confirm.isEnabled)
+        app.buttons["清空"].tap()
+        for digit in ["1", "4", "8"] {
+            app.buttons["capture.tempo." + digit].tap()
+        }
+        confirm.tap()
+        XCTAssertEqual(tempo.label, "148 BPM")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(timing.waitForExistence(timeout: 12))
+        timing.tap()
+        XCTAssertEqual(tempo.label, "148 BPM")
+    }
+
+    @MainActor
     func testRecordingSettingsKeepMainControlsVisible() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -212,6 +244,18 @@ final class TimelineEditorUITests: XCTestCase {
         XCTAssertEqual(time.label, position)
         let hiddenTimeline = app.descendants(matching: .any)["timeline.surface"].firstMatch
         XCTAssertFalse(hiddenTimeline.exists && hiddenTimeline.isHittable)
+        strip.tap()
+        let originalWidth = strip.frame.width
+        for corner in ["topLeft", "bottomRight", "bottomLeft", "topRight"] {
+            let handle = app.buttons["scoreOverlay.resize." + corner]
+            XCTAssertTrue(handle.waitForExistence(timeout: 3))
+            let before = strip.frame.width
+            let point = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let dx: CGFloat = corner.hasSuffix("Left") ? 45 : -45
+            point.press(forDuration: 0.15, thenDragTo: point.withOffset(CGVector(dx: dx, dy: 0)))
+            XCTAssertLessThan(strip.frame.width, before - 15)
+        }
+        let reducedWidth = strip.frame.width
         let originalStripHeight = strip.frame.height
         let fewer = app.buttons["scoreOverlay.bars.decrease"]
         let more = app.buttons["scoreOverlay.bars.increase"]
@@ -223,9 +267,14 @@ final class TimelineEditorUITests: XCTestCase {
         XCTAssertEqual(visibleBars.label, "3")
         fewer.tap()
         XCTAssertEqual(visibleBars.label, "2")
-        XCTAssertFalse(app.buttons["scoreOverlay.resize"].exists)
         XCTAssertTrue(wait(for: NSPredicate(format: "enabled == true"), on: app.buttons["timeline.play"]))
+        XCTAssertEqual(strip.frame.width, reducedWidth, accuracy: 3)
         XCTAssertGreaterThan(strip.frame.height, originalStripHeight + 4)
+        let resizePoint = app.buttons["scoreOverlay.resize.topRight"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        resizePoint.press(forDuration: 0.15, thenDragTo: resizePoint.withOffset(CGVector(dx: 45, dy: 0)))
+        XCTAssertGreaterThan(strip.frame.width, reducedWidth + 15)
+        XCTAssertLessThan(strip.frame.width, originalWidth)
+        XCTAssertEqual(visibleBars.label, "2")
         let gripPoint = strip.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
         let originalY = strip.frame.midY
         gripPoint.press(forDuration: 0.15, thenDragTo: gripPoint.withOffset(CGVector(dx: 0, dy: -85)))

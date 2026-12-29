@@ -1,7 +1,8 @@
 import SwiftUI
 import WebKit
 
-struct CaptureScore: Identifiable {
+struct CaptureScore: Identifiable, Codable {
+    private enum CodingKeys: String, CodingKey { case filename, data }
     let id = UUID()
     let filename: String
     let data: Data
@@ -15,6 +16,26 @@ struct CaptureScore: Identifiable {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             return try Self(filename: url.lastPathComponent, data: Data(contentsOf: url))
         }.value
+    }
+}
+
+struct LastCaptureScore {
+    var file = URL.applicationSupportDirectory.appendingPathComponent("LastCaptureScore.plist")
+
+    func load() throws -> CaptureScore? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try PropertyListDecoder().decode(CaptureScore.self, from: Data(contentsOf: file))
+    }
+
+    func save(_ score: CaptureScore) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListEncoder().encode(score).write(to: file, options: .atomic)
+    }
+
+    func clear() throws {
+        if FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.removeItem(at: file)
+        }
     }
 }
 

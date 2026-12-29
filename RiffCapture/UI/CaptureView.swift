@@ -19,7 +19,9 @@ struct CaptureView: View {
     @State private var audioManuallyReleased = false
     @State private var lastAudioIssue: String?
     @State private var isStartingRecording = false
+    private let lastScore = LastCaptureScore()
     @State private var score: CaptureScore?
+    @State private var rememberWhenReady = false
     @State private var scoreState: CaptureScoreState = .loading
     private enum ImportKind { case score, backing }
     private enum SettingsTab: String, CaseIterable {
@@ -100,6 +102,10 @@ struct CaptureView: View {
         .tint(CapturePalette.accent)
         .onAppear {
             let library = library
+            if score == nil {
+                do { score = try lastScore.load() }
+                catch { library.errorMessage = "上次的谱面无法恢复，请重新选择谱子。" }
+            }
             let starting = $isStartingRecording
             capture.onRecordingFinished = { [weak library] result in
                 library?.finishRecording(result)
@@ -128,6 +134,14 @@ struct CaptureView: View {
             capture.setPlaybackEnabled(metronome: metronomeEnabled, scoreAudio: playsScoreSound)
         }
         .onChange(of: scoreState) { _, state in
+            if state == .ready, rememberWhenReady, let score {
+                do {
+                    try lastScore.save(score)
+                    rememberWhenReady = false
+                } catch {
+                    library.errorMessage = "谱面已加载，但无法记住本次选择：\(error.localizedDescription)"
+                }
+            }
             if case .failed(let message) = state, isRecording || isCountingIn {
                 capture.stopRecording()
                 library.errorMessage = "谱面已中断，本次录制已停止：\(message)"
@@ -447,8 +461,14 @@ struct CaptureView: View {
                     volumeControl("谱音监听", value: $scoreVolume)
                 }
                 Button("移除谱面") {
-                    self.score = nil
-                    preparedScore = nil
+                    do {
+                        try lastScore.clear()
+                        rememberWhenReady = false
+                        self.score = nil
+                        preparedScore = nil
+                    } catch {
+                        library.errorMessage = "无法移除上次的谱面：\(error.localizedDescription)"
+                    }
                 }
                     .frame(minHeight: 44)
                     .disabled(isBusy)
@@ -526,8 +546,7 @@ struct CaptureView: View {
             .disabled(isBusy)
             .accessibilityIdentifier("capture.countIn")
             if score == nil {
-                Stepper("\(metronomeBPM) BPM", value: $metronomeBPM, in: RecordingMetronome.tempoRange)
-                    .monospacedDigit().disabled(isBusy)
+                TempoControl(bpm: $metronomeBPM).disabled(isBusy)
                 Stepper("每小节 \(beatsPerBar) 拍", value: $beatsPerBar, in: 1...12).disabled(isBusy)
                 Picker("以几分音符为一拍", selection: $beatUnit) {
                     ForEach([2, 4, 8, 16], id: \.self) { Text("\($0) 分音符").tag($0) }
@@ -572,6 +591,7 @@ struct CaptureView: View {
                     let imported = try await CaptureScore.read(from: url)
                     preparedScore = nil
                     scoreState = .loading
+                    rememberWhenReady = true
                     score = imported
                 }
                 settingsTab = .media
@@ -668,4 +688,72 @@ struct CaptureView: View {
 func formattedDuration(_ seconds: Double) -> String {
     let total = seconds.isFinite ? max(0, Int(seconds.rounded(.down))) : 0
     return String(format: "%02d:%02d", total / 60, total % 60)
+}
+
+private struct TempoControl: View {
+    @Binding var bpm: Int
+    @State private var showingPad = false
+    @State private var digits = ""
+    private let range = RecordingMetronome.tempoRange
+
+    var body: some View {
+        HStack {
+            Button("\(bpm) BPM") {
+                digits = ""
+                showingPad = true
+            }
+            .font(.headline.monospacedDigit())
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("capture.tempo")
+            .popover(isPresented: $showingPad) { pad }
+            Spacer()
+            Stepper("调节速度", value: $bpm, in: range).labelsHidden()
+        }
+    }
+
+    private var pad: some View {
+        let value = Int(digits)
+        return VStack(spacing: 10) {
+            Text("\(digits.isEmpty ? String(bpm) : digits) BPM")
+                .font(.title.monospacedDigit())
+                .foregroundStyle(digits.isEmpty ? .secondary : .primary)
+            Text("请输入 \(range.lowerBound)–\(range.upperBound) BPM")
+                .font(.footnote)
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                ForEach(0..<3) { row in
+                    GridRow {
+                        ForEach(1...3, id: \.self) { column in
+                            digit(row * 3 + column)
+                        }
+                    }
+                }
+                GridRow {
+                    Button { digits = "" } label: { Text("清空").frame(width: 48, height: 36) }
+                    digit(0)
+                    Button { if !digits.isEmpty { digits.removeLast() } } label: {
+                        Image(systemName: "delete.left").frame(width: 48, height: 36)
+                    }
+                    .accessibilityLabel("退格")
+                }
+            }
+            .buttonStyle(.bordered)
+            Button("确定") {
+                guard let value, range.contains(value) else { return }
+                bpm = value
+                showingPad = false
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!range.contains(value ?? 0))
+            .accessibilityIdentifier("capture.tempo.confirm")
+        }
+        .padding()
+    }
+
+    private func digit(_ number: Int) -> some View {
+        Button { digits += String(number) } label: {
+            Text(String(number)).font(.title3).frame(width: 48, height: 36)
+        }
+        .disabled(digits.count >= 3 || (digits.isEmpty && number == 0))
+        .accessibilityIdentifier("capture.tempo.\(number)")
+    }
 }

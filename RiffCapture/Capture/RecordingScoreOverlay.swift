@@ -32,6 +32,32 @@ struct ScoreOverlayLayout: Codable, Equatable {
                       width: size.width, height: size.height)
     }
 
+    enum Corner: String, CaseIterable {
+        case topLeft, topRight, bottomLeft, bottomRight
+
+        var left: Bool { self == .topLeft || self == .bottomLeft }
+        var top: Bool { self == .topLeft || self == .topRight }
+    }
+
+    func resized(from corner: Corner, by delta: CGPoint, in video: CGRect,
+                 viewport: CGSize, heightScale: CGFloat = 1) -> Self {
+        let original = frame(in: video, viewport: viewport, heightScale: heightScale)
+        guard !original.isEmpty else { return self }
+        let sx: CGFloat = corner.left ? -1 : 1
+        let sy: CGFloat = corner.top ? -1 : 1
+        // A full-width strip can still grow with a vertical drag.
+        let vertical = max(0, abs(delta.y) - abs(delta.x)) * (delta.y < 0 ? -1 : 1)
+        let change = sx * delta.x / original.width + sy * vertical / max(44, original.height)
+        var layout = self
+        layout.scale = min(Self.scaleRange.upperBound, max(Self.scaleRange.lowerBound, scale * (1 + change)))
+        guard layout.scale != scale else { return self }
+        // Move the center by half the actual size change to keep the opposite corner fixed.
+        let halfChange = (layout.scale / scale - 1) / 2
+        let center = CGPoint(x: original.midX + sx * original.width * halfChange,
+                             y: original.midY + sy * original.height * halfChange)
+        return layout.centered(at: center, in: video, viewport: viewport, heightScale: heightScale)
+    }
+
     func centered(at point: CGPoint, in video: CGRect, viewport: CGSize, heightScale: CGFloat = 1) -> Self {
         guard video.width > 0, video.height > 0 else { return self }
         let width = frame(in: video, viewport: viewport, heightScale: heightScale).width

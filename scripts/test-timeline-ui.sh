@@ -73,7 +73,7 @@ settings = json.loads(Path(sys.argv[1]).read_text())
 assert settings["scoreOverlayEnabled"]
 placement = settings["scoreOverlayLayout"]
 assert settings["scoreVisibleBars"] == 2
-assert placement["scale"] == 1 and 0 < placement["centerY"] < 0.88
+assert 0.25 < placement["scale"] < 1 and 0 < placement["centerY"] < 0.88
 clips = settings["timeline"]["clips"]
 video = sorted((clip for clip in clips if clip["track"] == "video"), key=lambda clip: clip["start"])
 assert len(video) == 2 and len(clips) == 4

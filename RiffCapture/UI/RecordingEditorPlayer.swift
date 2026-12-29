@@ -85,6 +85,7 @@ struct RecordingEditorPlayer: UIViewControllerRepresentable {
 /// The hit area follows the composited score within the upright picture, excluding its letterbox.
 final class ScoreCanvas: UIView {
     private let move = UIButton(type: .custom)
+    private var handles: [ScoreOverlayLayout.Corner: UIButton] = [:]
     private var viewport: CGSize?
     private var heightScale: CGFloat = 1
     private var modelPlacement = ScoreOverlayLayout()
@@ -106,9 +107,24 @@ final class ScoreCanvas: UIView {
         move.addTarget(self, action: #selector(selectStrip), for: .touchUpInside)
         move.layer.borderColor = UIColor(CapturePalette.accent).cgColor
         addSubview(move)
-        let drag = UIPanGestureRecognizer(target: self, action: #selector(moveStrip(_:)))
-        drag.maximumNumberOfTouches = 1
-        move.addGestureRecognizer(drag)
+        for corner in ScoreOverlayLayout.Corner.allCases {
+            let handle = UIButton(type: .custom)
+            handle.accessibilityIdentifier = "scoreOverlay.resize.\(corner.rawValue)"
+            handle.accessibilityLabel = "缩放滚动谱" + (corner.left ? "左" : "右") + (corner.top ? "上角" : "下角")
+            handle.backgroundColor = UIColor(CapturePalette.accent)
+            handle.layer.cornerRadius = 7
+            handle.layer.borderColor = UIColor.white.cgColor
+            handle.layer.borderWidth = 2
+            handle.isHidden = true
+            handles[corner] = handle
+            addSubview(handle)
+        }
+        for control in subviews {
+            control.isExclusiveTouch = true
+            let drag = UIPanGestureRecognizer(target: self, action: #selector(dragStrip(_:)))
+            drag.maximumNumberOfTouches = 1
+            control.addGestureRecognizer(drag)
+        }
         let outside = UITapGestureRecognizer(target: self, action: #selector(tapCanvas(_:)))
         outside.cancelsTouchesInView = false
         addGestureRecognizer(outside)
@@ -140,6 +156,30 @@ final class ScoreCanvas: UIView {
         let visible = rect.intersection(bounds)
         move.frame = visible
         move.layer.borderWidth = isSelected ? 2 : 0
+        // Keep both rows reachable even when a small strip sits flush against an edge.
+        let top = max(7, min(bounds.height - 27, visible.minY))
+        let bottom = min(bounds.height - 7, max(top + 20, visible.maxY))
+        for (corner, handle) in handles {
+            handle.isHidden = !isSelected || visible.isEmpty
+            guard !handle.isHidden else { continue }
+            let x = corner.left ? visible.minX : visible.maxX
+            handle.frame = CGRect(x: max(0, min(bounds.width - 14, x - 7)),
+                                  y: (corner.top ? top : bottom) - 7, width: 14, height: 14)
+        }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let target = super.hitTest(point, with: event) else { return nil }
+        // Split overlapping touch areas on thin strips and leave the middle free to move.
+        let rect = move.frame
+        guard isSelected else { return target }
+        if abs(point.x - rect.midX) > rect.width / 4,
+           let handle = handles.values.filter({ !$0.isHidden && $0.frame.insetBy(dx: -15, dy: -15).contains(point) })
+            .min(by: { abs($0.center.y - point.y) < abs($1.center.y - point.y) }) {
+            return handle
+        }
+        let padding = max(0, (44 - rect.height) / 2)
+        return rect.insetBy(dx: 0, dy: -padding).contains(point) ? move : target
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -147,7 +187,7 @@ final class ScoreCanvas: UIView {
     }
 
     @objc private func tapCanvas(_ gesture: UITapGestureRecognizer) {
-        if !move.frame.contains(gesture.location(in: self)) {
+        if hitTest(gesture.location(in: self), with: nil) === self {
             isSelected = false
             onSelect(false)
             setNeedsLayout()
@@ -161,7 +201,7 @@ final class ScoreCanvas: UIView {
         setNeedsLayout()
     }
 
-    @objc private func moveStrip(_ gesture: UIPanGestureRecognizer) {
+    @objc private func dragStrip(_ gesture: UIPanGestureRecognizer) {
         guard let viewport, !bounds.isEmpty else { return }
         if gesture.state == .began {
             player?.pause()
@@ -175,10 +215,14 @@ final class ScoreCanvas: UIView {
             displayLive(force: true)
             return
         }
-        let original = initial.frame(in: bounds, viewport: viewport, heightScale: heightScale)
         let delta = gesture.translation(in: self)
-        current = initial.centered(at: CGPoint(x: original.midX + delta.x, y: original.midY + delta.y),
-                                   in: bounds, viewport: viewport, heightScale: heightScale)
+        if let corner = handles.first(where: { $0.value === gesture.view })?.key {
+            current = initial.resized(from: corner, by: delta, in: bounds, viewport: viewport, heightScale: heightScale)
+        } else {
+            let original = initial.frame(in: bounds, viewport: viewport, heightScale: heightScale)
+            current = initial.centered(at: CGPoint(x: original.midX + delta.x, y: original.midY + delta.y),
+                                       in: bounds, viewport: viewport, heightScale: heightScale)
+        }
         let finished = gesture.state == .ended
         displayLive(force: finished)
         if finished {

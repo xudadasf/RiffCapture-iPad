@@ -213,6 +213,27 @@ final class RecordingEditTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("tile-0.png")), originalTile)
     }
 
+    func testScoreResizeKeepsOppositeCornerAndAspectRatio() {
+        let video = CGRect(x: 35, y: 10, width: 320, height: 180)
+        let viewport = CGSize(width: 320, height: 32)
+        let start = ScoreOverlayLayout(centerX: 0.5, centerY: 0.5, scale: 0.5)
+        let before = start.frame(in: video, viewport: viewport, heightScale: 2)
+        for corner in ScoreOverlayLayout.Corner.allCases {
+            let dx: CGFloat = corner.left ? -80 : 80
+            let resized = start.resized(from: corner, by: CGPoint(x: dx, y: 0),
+                                        in: video, viewport: viewport, heightScale: 2)
+            let after = resized.frame(in: video, viewport: viewport, heightScale: 2)
+            XCTAssertEqual(resized.scale, 0.75, accuracy: 0.001)
+            XCTAssertEqual(after.width, before.width * 1.5, accuracy: 0.001)
+            XCTAssertEqual(after.height, before.height * 1.5, accuracy: 0.001)
+            XCTAssertEqual(corner.left ? after.maxX : after.minX, corner.left ? before.maxX : before.minX, accuracy: 0.001)
+            XCTAssertEqual(corner.top ? after.maxY : after.minY, corner.top ? before.maxY : before.minY, accuracy: 0.001)
+            let dy: CGFloat = corner.top ? -1000 : 1000
+            XCTAssertEqual(start.resized(from: corner, by: CGPoint(x: 0, y: dy), in: video, viewport: viewport).scale, 3)
+            XCTAssertEqual(start.resized(from: corner, by: CGPoint(x: 0, y: -dy), in: video, viewport: viewport).scale, 0.25)
+        }
+    }
+
     func testScoreOverlayGeometryScalesWithUprightVideoAndLetterbox() throws {
         let viewport = CGSize(width: 320, height: 32)
         let landscape = CGRect(x: 35, y: 10, width: 320, height: 180)

@@ -7,6 +7,31 @@ import XCTest
 @testable import RiffCapture
 
 final class CaptureScoreTests: XCTestCase {
+    func testLastScoreSurvivesSourceRemovalAndCanBeReplacedAndCleared() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("Support/last.plist")
+        let store = LastCaptureScore(file: file)
+        XCTAssertNil(try store.load())
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "stacked-marks", withExtension: "gp", subdirectory: "Fixtures"))
+        let source = directory.appendingPathComponent("练习.gp")
+        try FileManager.default.copyItem(at: fixture, to: source)
+        let imported = try await CaptureScore.read(from: source)
+        try store.save(imported)
+        try FileManager.default.removeItem(at: source)
+
+        let reopened = LastCaptureScore(file: file)
+        let restored = try XCTUnwrap(reopened.load())
+        XCTAssertEqual(restored.filename, "练习.gp")
+        XCTAssertEqual(restored.data, imported.data)
+        XCTAssertNotEqual(restored.id, imported.id)
+        try reopened.save(CaptureScore(filename: "第二首.gp", data: imported.data))
+        XCTAssertEqual(try store.load()?.filename, "第二首.gp")
+        try reopened.clear()
+        XCTAssertNil(try store.load())
+    }
+
     @MainActor
     func testEditingGPPreparesPerformedTilesWithoutSynthesizingAudio() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "stacked-marks", withExtension: "gp", subdirectory: "Fixtures"))
