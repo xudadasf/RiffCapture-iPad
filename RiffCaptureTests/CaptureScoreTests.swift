@@ -225,6 +225,7 @@ final class CaptureScoreTests: XCTestCase {
         struct Style: Decodable {
             struct Number: Decodable { let label: String; let rgba: [Int] }
             let numbers: [Number]
+            let cursorRGBA: [Int]
             let viewportHeight, cursorWidth, cursorHeight, bottomInset: Double
         }
         let value = try await view.evaluateJavaScript("""
@@ -234,7 +235,10 @@ final class CaptureScoreTests: XCTestCase {
                 const color = document.createElement('canvas').getContext('2d');
                 const cursor = document.getElementById('playhead').getBoundingClientRect();
                 const viewport = document.getElementById('viewport').getBoundingClientRect();
+                color.fillStyle = getComputedStyle(document.getElementById('playhead')).backgroundColor;
+                color.fillRect(0, 0, 1, 1);
                 return JSON.stringify({
+                    cursorRGBA: Array.from(color.getImageData(0, 0, 1, 1).data),
                     numbers: numbers.map(t => {
                         color.clearRect(0, 0, 1, 1);
                         color.fillStyle = getComputedStyle(t).fill;
@@ -257,6 +261,10 @@ final class CaptureScoreTests: XCTestCase {
             XCTAssertEqual(number.rgba, [0, 0, 0, 255], "Color of bar \(number.label)")
         }
         XCTAssertGreaterThan(style.viewportHeight, 0)
+        XCTAssertEqual(style.cursorRGBA.count, 4)
+        for (actual, expected) in zip(style.cursorRGBA, [64, 172, 255, 115]) {
+            XCTAssertEqual(Double(actual), Double(expected), accuracy: 3)
+        }
         XCTAssertEqual(style.cursorWidth, 3, accuracy: 0.1)
         XCTAssertEqual(style.cursorHeight, style.viewportHeight, accuracy: 0.1)
         XCTAssertEqual(style.bottomInset, 0, accuracy: 0.1)

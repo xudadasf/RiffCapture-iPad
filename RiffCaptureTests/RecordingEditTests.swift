@@ -189,6 +189,8 @@ final class RecordingEditTests: XCTestCase {
         for y in 5...26 {
             XCTAssertEqual(rgb(hard, 120, y), rgb(soft, 120, y))
         }
+        // Compare the same point on the playhead over black ink and over white paper.
+        XCTAssertGreaterThan(Int(rgb(hard, 32, 4)[0]) - Int(rgb(hard, 32, 16)[0]), 100)
         let blueRows = (0..<32).filter { y in
             let p = rgb(hard, 32, y)
             return Int(p[2]) > Int(p[0]) + 30 && p[2] > p[1]

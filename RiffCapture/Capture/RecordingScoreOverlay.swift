@@ -304,7 +304,7 @@ final class RecordingScoreOverlay: @unchecked Sendable {
         mark.extent = CGRect(x: max(0, min(width - markWidth, cursorX - markWidth / 2)),
                              y: strip.minY, width: markWidth, height: strip.height)
         mark.radius = 0
-        mark.color = CIColor(red: 7 / 255.0, green: 109 / 255.0, blue: 186 / 255.0)
+        mark.color = CIColor(red: 64 / 255.0, green: 172 / 255.0, blue: 1, alpha: 0.45)
         if let cursor = mark.outputImage {
             ink = cursor.cropped(to: strip).composited(over: ink)
         }
