@@ -302,8 +302,8 @@ final class RecordingScoreOverlay: @unchecked Sendable {
         let markWidth = min(3, width)
         let cursorX = engraving.minX + (playX - window.lowerBound) * zoom
         mark.extent = CGRect(x: max(0, min(width - markWidth, cursorX - markWidth / 2)),
-                             y: height * 0.04, width: markWidth, height: min(12, max(4, height * 0.12)))
-        mark.radius = Float(markWidth / 2)
+                             y: strip.minY, width: markWidth, height: strip.height)
+        mark.radius = 0
         mark.color = CIColor(red: 7 / 255.0, green: 109 / 255.0, blue: 186 / 255.0)
         if let cursor = mark.outputImage {
             ink = cursor.cropped(to: strip).composited(over: ink)

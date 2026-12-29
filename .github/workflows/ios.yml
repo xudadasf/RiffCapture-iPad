@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 60
     env:
       SCORE_ONLY: ${{ github.ref == 'refs/heads/codex/score-resize-restore-tempo' }}
+      PLAYHEAD_ONLY: ${{ github.ref == 'refs/heads/codex/score-playhead' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -44,7 +45,7 @@ jobs:
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
 
       - name: Test package verification
-        if: env.SCORE_ONLY != 'true'
+        if: env.SCORE_ONLY != 'true' && env.PLAYHEAD_ONLY != 'true'
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py' -v
           node scripts/test-score-click.cjs
@@ -72,7 +73,12 @@ jobs:
         run: |
           mkdir -p TestArtifacts
           tests=()
-          if [[ "$SCORE_ONLY" == true ]]; then
+          if [[ "$PLAYHEAD_ONLY" == true ]]; then
+            tests=(
+              -only-testing:RiffCaptureTests/CaptureScoreTests/testPreparedStemsAndSingleLineFollowNativeClockAcrossRepeatsAndTempoChange
+              -only-testing:RiffCaptureTests/RecordingEditTests/testLegacyRedNumbersFullHeightCursorAndEdgeBlurInPreviewAndExport
+            )
+          elif [[ "$SCORE_ONLY" == true ]]; then
             tests=(
               -only-testing:RiffCaptureTests/CaptureScoreTests/testLastScoreSurvivesSourceRemovalAndCanBeReplacedAndCleared
               -only-testing:RiffCaptureTests/RecordingEditTests/testScoreResizeKeepsOppositeCornerAndAspectRatio
@@ -89,10 +95,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Export unit test attachments including the stereo input meter
-        if: env.SCORE_ONLY != 'true'
+        if: env.SCORE_ONLY != 'true' && env.PLAYHEAD_ONLY != 'true'
         run: xcrun xcresulttool export attachments --path TestArtifacts/RiffCapture.xcresult --output-path TestArtifacts/UnitAttachments
 
       - name: Capture launch screenshot
+        if: env.PLAYHEAD_ONLY != 'true'
         run: |
           xcrun simctl install "$IPAD_DEVICE_ID" DerivedData/Build/Products/Debug-iphonesimulator/RiffCapture.app
           xcrun simctl terminate "$IPAD_DEVICE_ID" com.riffcapture.prototype 2>/dev/null || true
@@ -102,6 +109,7 @@ jobs:
           xcrun simctl io "$IPAD_DEVICE_ID" screenshot TestArtifacts/iPad-mini.png
 
       - name: Exercise the timeline editor and verify its saved export
+        if: env.PLAYHEAD_ONLY != 'true'
         run: |
           if [[ "$SCORE_ONLY" == true ]]; then
             bash scripts/test-timeline-ui.sh "$IPAD_DEVICE_ID" --score-only

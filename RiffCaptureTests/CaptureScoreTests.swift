@@ -258,8 +258,8 @@ final class CaptureScoreTests: XCTestCase {
         }
         XCTAssertGreaterThan(style.viewportHeight, 0)
         XCTAssertEqual(style.cursorWidth, 3, accuracy: 0.1)
-        XCTAssertEqual(style.cursorHeight, min(12, max(4, style.viewportHeight * 0.12)), accuracy: 0.1)
-        XCTAssertEqual(style.bottomInset, style.viewportHeight * 0.04, accuracy: 0.1)
+        XCTAssertEqual(style.cursorHeight, style.viewportHeight, accuracy: 0.1)
+        XCTAssertEqual(style.bottomInset, 0, accuracy: 0.1)
     }
 
     @MainActor

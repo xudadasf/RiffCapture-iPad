@@ -160,7 +160,7 @@ final class RecordingEditTests: XCTestCase {
         XCTAssertThrowsError(try RecordingScoreOverlay(directory: folder))
     }
 
-    func testLegacyRedNumbersShortCursorAndEdgeBlurInPreviewAndExport() async throws {
+    func testLegacyRedNumbersFullHeightCursorAndEdgeBlurInPreviewAndExport() async throws {
         try await makeMaterials(videoWidth: 320, videoHeight: 180)
         try makeScoreOverlay()
         let folder = directory.appendingPathComponent("ScoreOverlay")
@@ -193,8 +193,8 @@ final class RecordingEditTests: XCTestCase {
             let p = rgb(hard, 32, y)
             return Int(p[2]) > Int(p[0]) + 30 && p[2] > p[1]
         }
-        XCTAssertFalse(blueRows.isEmpty)
-        XCTAssertLessThan(blueRows.count, 8)
+        XCTAssertEqual(blueRows, Array(0..<32), "The playhead must span the entire score strip")
+        XCTAssertEqual(rgb(hard, 32, 32), rgb(source, 32, 32), "The playhead must stay inside the strip")
 
         var scored = playback
         scored.scoreStartSeconds = 0
