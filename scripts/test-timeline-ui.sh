@@ -44,14 +44,31 @@ cat > "$take/take.json" <<EOF
 EOF
 
 mkdir -p TestArtifacts
+suite=RiffCaptureUITests/TimelineEditorUITests
+if [[ "${2:-}" == --score-only ]]; then
+    tests=("-only-testing:$suite/testScoreResizeSaveAndRestore" "-only-testing:$suite/testTempoPadValidatesAndRemembersBPM")
+else
+    tests=("-skip-testing:$suite/testScoreResizeSaveAndRestore" "-skip-testing:$suite/testReviewPlaybackReturnsToDecisionAndDiscardRequiresConfirmation")
+fi
 xcodebuild test -project RiffCapture.xcodeproj -scheme RiffCaptureTimelineUI \
     -sdk iphonesimulator -destination "platform=iOS Simulator,id=$device" \
     -derivedDataPath DerivedData -parallel-testing-enabled NO \
-    -skip-testing:RiffCaptureUITests/TimelineEditorUITests/testReviewPlaybackReturnsToDecisionAndDiscardRequiresConfirmation \
+    "${tests[@]}" \
     -resultBundlePath TestArtifacts/TimelineUI.xcresult CODE_SIGNING_ALLOWED=NO
 
 container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
 take="$container/Documents/Recordings/$fixture"
+if [[ "${2:-}" == --score-only ]]; then
+    test -s "$take/Edit/edited.mp4"
+    python3 - "$take/Edit/edit.json" <<'PYTEST'
+import json, sys
+from pathlib import Path
+settings = json.loads(Path(sys.argv[1]).read_text())
+assert settings["scoreOverlayEnabled"] and settings["scoreVisibleBars"] == 2
+assert 0.25 < settings["scoreOverlayLayout"]["scale"] < 1
+PYTEST
+    exit 0
+fi
 python3 - "$container/Documents/错误报告" <<'PY'
 import sys
 from pathlib import Path

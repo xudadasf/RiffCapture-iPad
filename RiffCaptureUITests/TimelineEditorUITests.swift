@@ -206,6 +206,16 @@ final class TimelineEditorUITests: XCTestCase {
 
     @MainActor
     func testSeparateSplitDragSaveAndRestore() throws {
+        try exerciseEditor(scoreOnly: false)
+    }
+
+    @MainActor
+    func testScoreResizeSaveAndRestore() throws {
+        try exerciseEditor(scoreOnly: true)
+    }
+
+    @MainActor
+    private func exerciseEditor(scoreOnly: Bool) throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = XCUIApplication()
@@ -282,9 +292,10 @@ final class TimelineEditorUITests: XCTestCase {
         XCTAssertLessThan(strip.frame.width, originalWidth)
         XCTAssertEqual(visibleBars.label, "2")
         let gripPoint = centerPoint(strip)
-        let originalY = strip.frame.midY
+        // The bottom may be clipped after changing density. Track the visible top edge.
+        let originalY = strip.frame.minY
         gripPoint.press(forDuration: 0.15, thenDragTo: gripPoint.withOffset(CGVector(dx: 0, dy: -85)))
-        XCTAssertLessThan(strip.frame.midY, originalY - 40)
+        XCTAssertLessThan(strip.frame.minY, originalY - 40)
         attachScreen("Score-expanded-editor")
         let showScore = app.buttons["editor.preview.toggleScore"]
         showScore.tap()
@@ -305,6 +316,19 @@ final class TimelineEditorUITests: XCTestCase {
         clipTab.tap()
         XCTAssertTrue(wait(for: NSPredicate(format: "exists == true"), on: strip))
         let savedFrame = strip.frame
+        if scoreOnly {
+            app.buttons["保存编辑版"].tap()
+            XCTAssertTrue(app.buttons["回放编辑版"].waitForExistence(timeout: 45))
+            app.terminate()
+            app.launch()
+            try openEditor(app)
+            XCTAssertTrue(strip.waitForExistence(timeout: 8))
+            XCTAssertEqual(strip.frame.width, savedFrame.width, accuracy: 4)
+            XCTAssertEqual(strip.frame.midY, savedFrame.midY, accuracy: 4)
+            scoreTab.tap()
+            XCTAssertEqual(visibleBars.label, "2")
+            return
+        }
 
         let video = clips("画面", in: app)
         let guitar = clips("演奏", in: app)

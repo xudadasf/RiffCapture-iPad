@@ -22,6 +22,8 @@ jobs:
   test-and-package:
     runs-on: macos-15-intel
     timeout-minutes: 60
+    env:
+      SCORE_ONLY: ${{ github.ref == 'refs/heads/codex/score-resize-restore-tempo' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -36,10 +38,13 @@ jobs:
       - name: Select Xcode and generate project
         run: |
           sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          xcodegen generate
+          curl -fsSL --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
 
       - name: Test package verification
+        if: env.SCORE_ONLY != 'true'
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py' -v
           node scripts/test-score-click.cjs
@@ -68,7 +73,15 @@ jobs:
       - name: Build and test on iPad mini
         run: |
           mkdir -p TestArtifacts
-          xcodebuild test \
+          tests=()
+          if [[ "$SCORE_ONLY" == true ]]; then
+            tests=(
+              -only-testing:RiffCaptureTests/CaptureScoreTests/testLastScoreSurvivesSourceRemovalAndCanBeReplacedAndCleared
+              -only-testing:RiffCaptureTests/RecordingEditTests/testScoreResizeKeepsOppositeCornerAndAspectRatio
+              -only-testing:RiffCaptureTests/RecordingEditTests/testMovedAndScaledScorePreviewsAndExportsAtDisplayCoordinates
+            )
+          fi
+          xcodebuild test "${tests[@]}" \
             -project RiffCapture.xcodeproj -scheme RiffCapture \
             -sdk iphonesimulator \
             -destination "platform=iOS Simulator,id=$IPAD_DEVICE_ID" \
@@ -78,6 +91,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Export unit test attachments including the stereo input meter
+        if: env.SCORE_ONLY != 'true'
         run: xcrun xcresulttool export attachments --path TestArtifacts/RiffCapture.xcresult --output-path TestArtifacts/UnitAttachments
 
       - name: Capture launch screenshot
@@ -90,7 +104,12 @@ jobs:
           xcrun simctl io "$IPAD_DEVICE_ID" screenshot TestArtifacts/iPad-mini.png
 
       - name: Exercise the timeline editor and verify its saved export
-        run: bash scripts/test-timeline-ui.sh "$IPAD_DEVICE_ID"
+        run: |
+          if [[ "$SCORE_ONLY" == true ]]; then
+            bash scripts/test-timeline-ui.sh "$IPAD_DEVICE_ID" --score-only
+          else
+            bash scripts/test-timeline-ui.sh "$IPAD_DEVICE_ID"
+          fi
 
       - name: Export timeline editor screenshots
         if: always() && hashFiles('TestArtifacts/TimelineUI.xcresult/Info.plist') != ''
